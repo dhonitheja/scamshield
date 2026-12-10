@@ -1,0 +1,4 @@
+team_state.db*
+.venv/
+MERGE_TEST_FAILURE.log
+__pycache__/
