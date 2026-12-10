@@ -1,0 +1,138 @@
+import asyncio
+from threading import Event
+from xml.etree import ElementTree
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+from twilio.request_validator import RequestValidator
+
+from backend.app import ws_relay
+from backend.app.main import app
+
+ORIGIN = "https://screen.example"
+RELAY = "wss://screen.example/ws/relay"
+TOKEN = "local-test-token"
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setenv("PUBLIC_BASE_URL", ORIGIN)
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", TOKEN)
+    with TestClient(app) as http:
+        yield http
+
+
+def signed(url, fields=None):
+    value = RequestValidator(TOKEN).compute_signature(url, fields or {})
+    return {"X-Twilio-Signature": value}
+
+
+def connect(client):
+    return client.websocket_connect("/ws/relay", headers=signed(RELAY))
+
+
+def setup(ws):
+    ws.send_json({"type": "setup", "callSid": "CA123", "sessionId": "VX123"})
+    assert ws.receive_json() == {"type": "text", "token": ws_relay.GREETING, "last": True}
+
+
+def prompt(ws, text, last=True):
+    ws.send_json({"type": "prompt", "voicePrompt": text, "last": last})
+
+
+@pytest.mark.parametrize("path", ["/twilio/voice", "/twilio/status"])
+def test_signed_form(client, path):
+    fields = {"CallSid": "CA123", "CallStatus": "in-progress"}
+    headers = signed(ORIGIN + path + "?account=1", fields)
+    res = client.post(path + "?account=1", data=fields, headers=headers)
+    if path.endswith("/voice"):
+        assert res.status_code == 200
+        xml = ElementTree.fromstring(res.content)
+        assert xml.find("Connect/ConversationRelay").attrib["url"] == RELAY
+        assert xml.find(".//Record") is None
+    else:
+        assert res.status_code == 204
+    assert client.post(path + "?account=2", data=fields, headers=headers).status_code == 403
+    assert client.post(path + "?account=1", data={"CallSid": "CA9"}, headers=headers).status_code == 403
+    assert client.post(path, data=fields).status_code == 403
+
+
+@pytest.mark.parametrize("headers", [{}, signed("wss://elsewhere.example/ws/relay")])
+def test_reject_unauthenticated_upgrade(client, headers):
+    with pytest.raises(WebSocketDisconnect) as closed:
+        with client.websocket_connect("/ws/relay", headers=headers):
+            pytest.fail("unsigned upgrade accepted")
+    assert closed.value.code == 1008
+
+
+@pytest.mark.parametrize("spoken", ["I can", ""])
+def test_interrupt_preserves_only_played_text(client, monkeypatch, spoken):
+    contexts = []
+    cancelled = Event()
+
+    async def stream(history):
+        contexts.append(history)
+        if len(contexts) == 1:
+            try:
+                yield "I can help with that."
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        yield "What is your relationship?"
+
+    monkeypatch.setattr(ws_relay, "stream_reply", stream)
+    with connect(client) as ws:
+        setup(ws)
+        prompt(ws, "unfinished transcript", last=False)
+        prompt(ws, "My name is Lee.")
+        assert ws.receive_json() == {"type": "text", "token": "I can help with that.", "last": False}
+        ws.send_json({"type": "interrupt", "utteranceUntilInterrupt": spoken})
+        prompt(ws, "Can you hear me?")
+        assert ws.receive_json()["token"] == "What is your relationship?"
+        assert ws.receive_json() == {"type": "text", "token": "", "last": True}
+        assert cancelled.is_set()
+        expected = [
+            {"role": "assistant", "content": ws_relay.GREETING},
+            {"role": "user", "content": "My name is Lee."},
+        ]
+        if spoken:
+            expected.append({"role": "assistant", "content": spoken})
+        assert contexts == [expected[:2], expected + [{"role": "user", "content": "Can you hear me?"}]]
+
+
+def test_provider_timeout_finishes_turn_and_accepts_next_prompt(client, monkeypatch):
+    async def stream(history):
+        if history[-1]["content"] == "first":
+            await asyncio.Event().wait()
+        yield "Second reply"
+
+    monkeypatch.setattr(ws_relay, "RESPONSE_SECONDS", 0.05)
+    monkeypatch.setattr(ws_relay, "stream_reply", stream)
+    with connect(client) as ws:
+        setup(ws)
+        prompt(ws, "first")
+        fallback = ws.receive_json()
+        assert fallback["last"] and fallback["token"].strip() == ws_relay.FALLBACK
+        prompt(ws, "second")
+        assert ws.receive_json()["token"] == "Second reply"
+        assert ws.receive_json()["last"]
+
+
+def test_idle_caller_gets_one_reprompt_then_session_ends(client, monkeypatch):
+    monkeypatch.setattr(ws_relay, "SILENCE_SECONDS", 0.15)
+    with connect(client) as ws:
+        setup(ws)
+        assert ws.receive_json() == {"type": "text", "token": ws_relay.REPROMPT, "last": True}
+        assert ws.receive_json() == {"type": "end"}
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_json()
+        assert closed.value.code == 1000
+
+
+def test_setup_required(client):
+    with connect(client) as ws:
+        prompt(ws, "hello")
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_json()
+        assert closed.value.code == 1008
