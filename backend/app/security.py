@@ -1,4 +1,5 @@
 import os
+import re
 from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import HTTPException, Request, WebSocket
@@ -6,6 +7,16 @@ from starlette.datastructures import FormData
 from twilio.request_validator import RequestValidator
 
 from .config import public_origin, relay_url
+
+
+# Spoken transcripts may contain dashes or spaces between groups of digits.
+_SENSITIVE_NUMBER = re.compile(
+    r"(?<!\d)(?:\d{3}[- ]\d{2}[- ]\d{4}|\d(?:[ -]?\d){8,18}|\d{4,8})(?!\d)"
+)
+
+
+def redact(text: str) -> str:
+    return _SENSITIVE_NUMBER.sub("[redacted]", text)
 
 
 def _valid(url: str, fields: FormData | dict, signature: str) -> bool:

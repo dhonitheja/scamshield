@@ -1,0 +1,103 @@
+import asyncio
+
+import pytest
+from fakeredis.aioredis import FakeRedis
+
+from backend.app.state_machine import CallState, CallStateMachine
+
+
+async def assess(machine, score, *, sid="A", new_risk=False):
+    turn = await machine.begin_turn(sid)
+    return await machine.apply_risk(sid, turn, score, new_risk=new_risk)
+
+
+@pytest.mark.parametrize("score,state", [(0, "SCREENING"), (39, "SCREENING"), (40, "REVIEW"),
+                                         (69, "REVIEW"), (70, "CONTAINMENT"), (100, "CONTAINMENT")])
+def test_risk_bands(score, state):
+    async def scenario():
+        machine = CallStateMachine(FakeRedis())
+        await machine.start("A")
+        assert (await assess(machine, score)).state == state
+
+    asyncio.run(scenario())
+
+
+def test_high_risk_survives_reconnect_and_later_low_risk():
+    async def scenario():
+        redis = FakeRedis()
+        machine = CallStateMachine(redis)
+        await machine.start("A")
+        await assess(machine, 45)
+        assert await machine.claim_alert("A", "Review")
+        assert not await machine.claim_alert("A", "Review")
+        token = await machine.issue_approval("A")
+        await assess(machine, 75)
+        worker = CallStateMachine(redis)
+        assert (await worker.start("A")).state == CallState.CONTAINMENT
+        assert await worker.claim_alert("A", "Urgent")
+        assert not await machine.claim_alert("A", "Urgent")
+        s = await assess(worker, 0)
+        assert (s.current_risk, s.peak_risk, s.state) == (0, 75, CallState.CONTAINMENT)
+        with pytest.raises(ValueError):
+            await worker.issue_approval("A")
+        assert not await worker.approve_transfer("A", token, authenticated=True)
+
+    asyncio.run(scenario())
+
+
+def test_replacement_binding_authentication_and_atomic_single_use():
+    async def scenario():
+        machine = CallStateMachine(FakeRedis())
+        for sid in ("A", "B"):
+            await machine.start(sid)
+            await assess(machine, 0, sid=sid)
+        old = await machine.issue_approval("A")
+        token = await machine.issue_approval("A")
+        await machine.issue_approval("B")
+        assert not await machine.approve_transfer("B", token, authenticated=True)
+        assert not await machine.approve_transfer("A", old, authenticated=True)
+        assert not await machine.approve_transfer("A", token, authenticated=False)
+        results = await asyncio.gather(*(machine.approve_transfer("A", token, authenticated=True)
+                                        for _ in range(4)))
+        assert sum(results) == 1
+        assert (await machine.start("A")).state == CallState.APPROVED_TRANSFER
+
+    asyncio.run(scenario())
+
+
+def test_unassessed_turn_stale_result_and_new_evidence_at_same_score():
+    async def scenario():
+        machine = CallStateMachine(FakeRedis())
+        await machine.start("A")
+        await assess(machine, 25)
+        token = await machine.issue_approval("A")
+        old = await machine.begin_turn("A")
+        latest = await machine.begin_turn("A")
+        assert await machine.apply_risk("A", old, 0) is None
+        assert not await machine.approve_transfer("A", token, authenticated=True)
+        with pytest.raises(ValueError):
+            await machine.issue_approval("A")
+        await machine.apply_risk("A", latest, 25, new_risk=True)
+        assert await machine.apply_risk("A", latest, 100) is None
+        assert not await machine.approve_transfer("A", token, authenticated=True)
+
+    asyncio.run(scenario())
+
+
+def test_expired_or_closed_approvals_fail():
+    async def scenario():
+        machine = CallStateMachine(FakeRedis(), token_ttl=1)
+        await machine.start("A")
+        await assess(machine, 40)
+        expired = await machine.issue_approval("A")
+        await asyncio.sleep(1.05)
+        assert not await machine.approve_transfer("A", expired, authenticated=True)
+        assert (await machine.start("A")).state == CallState.REVIEW
+        token = await machine.issue_approval("A")
+        await machine.close_message("A")
+        assert not await machine.approve_transfer("A", token, authenticated=True)
+        assert (await machine.start("A")).state == CallState.MESSAGE_CLOSED
+        with pytest.raises(ValueError):
+            await machine.begin_turn("A")
+
+    asyncio.run(scenario())
