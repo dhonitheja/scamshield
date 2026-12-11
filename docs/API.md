@@ -1,4 +1,4 @@
-# Milestone 1 API
+# ScamShield API
 
 ## HTTP webhooks
 
@@ -7,6 +7,7 @@ Twilio submits `application/x-www-form-urlencoded` requests with the `X-Twilio-S
 | Route | Typical fields | Success |
 | --- | --- | --- |
 | `POST /twilio/voice` | `CallSid`, `From`, `To` | 200 with `application/xml` TwiML |
+| `POST /twilio/sms` | `From`, `To`, `Body` | 200 with empty TwiML for accepted or ignored caregiver commands |
 | `POST /twilio/status` | `CallSid`, `CallStatus` | 204 with an empty body, including on repeat delivery |
 
 For a service configured at `https://screen.example.org`, the inbound voice response is equivalent to
@@ -26,7 +27,7 @@ Twilio connects to `/ws/relay` with its signature in the HTTP upgrade. The serve
 | Twilio frame | Server behavior |
 | --- | --- |
 | `{"type":"setup","callSid":"CA123","sessionId":"VX123"}` | Required first frame. Starts a fresh conversation and sends the greeting. |
-| `{"type":"prompt","voicePrompt":"I'm a neighbor.","last":true}` | Starts a reply using the conversation history. Partial transcripts update the idle timer without starting generation. |
+| `{"type":"prompt","voicePrompt":"I'm a neighbor.","last":true}` | Allocates a turn ID, publishes a redacted caller transcript, and assesses risk before selecting the reply. Partial transcripts update the idle timer without starting generation. |
 | `{"type":"interrupt","utteranceUntilInterrupt":"May I have"}` | Cancels any outstanding reply and keeps exactly the supplied text in the current assistant turn. An empty string removes that turn. |
 | `{"type":"error","description":"Provider error"}` | Closes the screening session with code 1011. |
 
@@ -48,6 +49,56 @@ The server sends incremental replies as text messages, preserving spaces between
 | No caller speech for 15 seconds with no reply generating, or a blank final prompt | Server asks once if the caller is still there. |
 | Second consecutive idle interval or blank final prompt | Server sends `{"type":"end"}` and closes normally. Caller speech resets the silence count. |
 | Anthropic generation exceeds 12 seconds or the provider fails | Server finishes the talk cycle with a request to repeat the reason for the call. The caller can respond on the same socket. |
-| Peer disconnects | Server cancels active generation and releases session state. |
+| Peer disconnects | Server cancels pending assessment and generation. The owning relay closes its Redis call state and publishes the closing snapshot. |
 
-For environment settings and the live-call procedure, see the [architecture guide](ARCHITECTURE.md).
+## Caregiver SMS
+
+Each Review or Urgent alert includes a call code of ten hexadecimal characters. Review can also include a transfer token if the call is eligible. Each code maps to one call SID and expires after 120 seconds by default. The service reserves at most one alert of each band per call.
+
+| SMS body | Effect |
+| --- | --- |
+| `HANGUP <call-code>` | Consumes the code, closes call state and requests call completion through Twilio. |
+| `APPROVE <call-code> <token>` | Redeems the call's current transfer credential and instructs Twilio to dial the configured senior number. |
+
+The signed SMS form must come from `CAREGIVER_PHONE_NUMBER` and be addressed to `TWILIO_PHONE_NUMBER`. A mismatch returns 403. Keywords and hexadecimal codes are case-insensitive. Transfer tokens are case-sensitive. The parser splits on whitespace and requires the exact argument count. Unknown commands, expired codes and invalid or replayed credentials return `<Response/>` without a new call update. END, STOP and CANCEL have no application hangup behavior. A 200 acknowledgment alone does not confirm a call action.
+
+## Dashboard REST
+
+Supply `Authorization: Bearer <DASHBOARD_TOKEN>` on every `/api` request, including the stream. A missing or incorrect token returns 401 and `WWW-Authenticate: Bearer`. Send POST bodies as `application/json`. Obtain the call SID from the event stream.
+
+| Method and path | Request body | Success |
+| --- | --- | --- |
+| `POST /api/calls/{sid}/token` | `{"action":"transfer"}` or `{"action":"hangup"}` | 200, `{"token":"..."}`, with `Cache-Control: no-store`. |
+| `POST /api/calls/{sid}/transfer` | `{"token":"..."}` | 204 after the Twilio call update. The server supplies the dial destination. |
+| `POST /api/calls/{sid}/hangup` | `{"token":"..."}` | 204 after closing state and requesting call completion. |
+| `POST /api/calls/{sid}/rose` | `{"enabled":true}` or `{"enabled":false}` | 204 after updating the active containment call and publishing its state. |
+
+Action credentials are call-bound, single-use and short-lived (120 seconds by default). Transfer requires a completed assessment of the latest caller turn and peak risk below 70. A fresh transfer token replaces the previous one. A hangup credential is specific to that action. Rose takes a JSON boolean and requires an active containment relay. Re-enabling it cannot move the deadline past ten minutes from first activation.
+
+Invalid request bodies return 422. A state lookup for an unknown call returns 404. An unavailable action or invalid, expired or consumed credential returns 409. Hangup first checks its credential, so an unmatched SID/token pair returns 409 before any call lookup.
+
+For example, to approve a demo transfer from PowerShell, set `$sid` to the selected live call's SID and run the following with the backend accessible on port 8000.
+
+```powershell
+$headers = @{ Authorization = "Bearer $env:DASHBOARD_TOKEN" }
+$call = "http://127.0.0.1:8000/api/calls/$sid"
+$credential = Invoke-RestMethod -Method Post -Uri "$call/token" -Headers $headers -ContentType application/json -Body '{"action":"transfer"}'
+Invoke-RestMethod -Method Post -Uri "$call/transfer" -Headers $headers -ContentType application/json -Body ($credential | ConvertTo-Json -Compress)
+```
+
+## Dashboard event stream
+
+`GET /api/events` returns `text/event-stream` with `Cache-Control: no-store` and `X-Accel-Buffering: no`. Use a streaming client that supports bearer headers. The optional `Last-Event-ID` header is a Redis stream ID composed of two decimal parts of 1–19 digits separated by a hyphen. An invalid cursor returns 400. The default `0-0` replays retained entries from the start. On reconnect pass the last processed ID to receive subsequent events. After about 15 seconds without entries the service sends a heartbeat comment.
+
+```text
+id: 1734000000000-0
+event: call
+data: {"callSid":"CA123","state":"REVIEW","turn_id":2,"current_risk":45,"peak_risk":45,"rose_active":false,"evidence":[{"category":"suspicious_payment","turn_id":2,"quote":"buy gift cards"},{"category":"urgency_threat","turn_id":2,"quote":"right now"}]}
+
+```
+
+Every call event carries the SID, state, latest turn ID, current and peak scores (0–100), and Rose activity. State values are `SCREENING`, `REVIEW`, `CONTAINMENT`, `AWAITING_APPROVAL`, `APPROVED_TRANSFER` and `MESSAGE_CLOSED`. Events are snapshots published on relay or Rose activity. A REST action does not necessarily publish a distinct event for every intermediate state.
+
+A transcript event adds `"transcript":{"role":"user","text":"My PIN is [redacted]"}`, or uses role `assistant`. An assessment event adds an `evidence` array, possibly empty, with a category, cited caller turn ID and redacted quote for each verified signal. Multiple events may share one turn ID. Use the SSE ID to resume. The stream is shared across calls and trimmed to approximately 2,000 entries.
+
+For environment settings, scoring rules and the live-call procedure, see the [architecture guide](ARCHITECTURE.md).
