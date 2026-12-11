@@ -1,0 +1,196 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+
+const terminal = (call) => ["MESSAGE_CLOSED", "APPROVED_TRANSFER"].includes(call?.state);
+const label = (state) => state.toLowerCase().replaceAll("_", " ");
+const band = (risk) => risk >= 70 ? "urgent" : risk >= 40 ? "review" : "low";
+
+function Brand() {
+  return <div className="brand"><span className="shield" aria-hidden="true">S</span>ScamShield</div>;
+}
+
+function Meter({ name, value }) {
+  return <div className={"meter " + band(value)}>
+    <div>{name}<strong>{value}<small> / 100</small></strong></div>
+    <meter min="0" max="100" value={value} aria-label={name}/>
+  </div>;
+}
+
+function receive(previous, event, id) {
+  const old = previous[event.callSid];
+  const turns = old?.turns || [];
+  return { ...previous, [event.callSid]: {
+    ...old, ...event,
+    turns: event.transcript ? [...turns.slice(-199), { ...event.transcript, id }] : turns,
+    evidence: event.evidence ?? old?.evidence ?? [],
+  }};
+}
+
+async function readStream(response, onEvent) {
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      buffer += value;
+      let boundary;
+      while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
+        const block = buffer.slice(0, boundary.index);
+        buffer = buffer.slice(boundary.index + boundary[0].length);
+        const lines = block.split(/\r?\n/);
+        if (!lines.includes("event: call")) continue;
+        const data = lines.find(line => line.startsWith("data: "));
+        const id = lines.find(line => line.startsWith("id: "));
+        if (data && id) onEvent(JSON.parse(data.slice(6)), id.slice(4));
+      }
+    }
+  } finally {
+    await reader.cancel();
+  }
+}
+
+export default function Dashboard() {
+  const [token, setToken] = useState("");
+  const [authenticated, setAuthenticated] = useState(false);
+  const [connection, setConnection] = useState("Connecting");
+  const [calls, setCalls] = useState({});
+  const [selected, select] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const operation = useRef(null);
+  const call = calls[selected];
+  const records = Object.values(calls).reverse();
+  const active = records.filter(item => !terminal(item)).length;
+
+  function signOut(message = "") {
+    operation.current?.abort();
+    operation.current = null;
+    setBusy(false);
+    setToken("");
+    setAuthenticated(false);
+    setCalls({});
+    select("");
+    setNotice(message);
+  }
+
+  useEffect(() => {
+    if (!token) return;
+    const controller = new AbortController();
+    let cursor = "0-0";
+    let timer;
+    async function connect() {
+      try {
+        const response = await fetch("/api/events", {
+          headers: { Authorization: "Bearer " + token, "Last-Event-ID": cursor },
+          signal: controller.signal, cache: "no-store",
+        });
+        if (response.status === 401) {
+          signOut("The caregiver access token was rejected.");
+          return;
+        }
+        if (!response.ok) throw new Error();
+        if (controller.signal.aborted) return;
+        setAuthenticated(true);
+        setConnection("Live");
+        setNotice("");
+        await readStream(response, (event, id) => {
+          if (controller.signal.aborted) return;
+          cursor = id;
+          setCalls(old => receive(old, event, id));
+          select(current => current || event.callSid);
+        });
+      } catch {
+        if (controller.signal.aborted) return;
+      }
+      if (!controller.signal.aborted) {
+        setConnection("Reconnecting");
+        setNotice("Connection interrupted. Retrying in two seconds.");
+        timer = setTimeout(connect, 2000);
+      }
+    }
+    connect();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [token]);
+
+  async function control(action) {
+    if (operation.current || !call) return;
+    const controller = new AbortController();
+    operation.current = controller;
+    setBusy(true);
+    setNotice("");
+    async function post(path, body) {
+      const res = await fetch("/api/calls/" + encodeURIComponent(call.callSid) + "/" + path, {
+        method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        body: JSON.stringify(body), signal: controller.signal,
+      });
+      if (res.status === 401) { signOut("Sign in again to control this call."); throw new Error(); }
+      if (!res.ok) throw new Error(res.status === 409 ? "This action is no longer available for this call."
+                                                     : "The call service could not confirm the action.");
+      return res;
+    }
+    try {
+      if (action === "rose") {
+        await post(action, { enabled: !call.rose_active });
+        setNotice(call.rose_active ? "Rose mode stopped." : "Rose mode enabled.");
+      } else {
+        const credential = await (await post("token", { action })).json();
+        await post(action, credential);
+        setNotice(action === "transfer" ? "Transfer approved." : "Hangup confirmed.");
+      }
+    } catch (err) {
+      if (!controller.signal.aborted) setNotice(err.message || "Connection interrupted.");
+    } finally {
+      if (operation.current === controller) { operation.current = null; setBusy(false); }
+    }
+  }
+
+  if (!authenticated) return <main className="entry">
+    <div className="login"><Brand/><h1>Caregiver sign in</h1>
+      <p>Monitor screened calls and respond to family alerts.</p>
+      <form onSubmit={e => {
+        e.preventDefault();
+        const value = new FormData(e.currentTarget).get("token");
+        if (value) { setConnection("Connecting"); setNotice(""); setToken(value); }
+      }}>
+        <label htmlFor="token">Caregiver access token</label>
+        <input id="token" type="password" name="token" autoComplete="current-password" required/>
+        <button className="primary" disabled={Boolean(token)}> {token ? connection + "…" : "Open dashboard"} </button>
+        {token && <button type="button" onClick={() => signOut()}>Cancel</button>}
+      </form><p role="status">{notice}</p>
+    </div></main>;
+
+  return <>
+    <header><Brand/><div><span className={"connection " + (connection === "Live" ? "online" : "")}>{connection}</span>
+      <button onClick={() => signOut()}>Sign out</button></div></header>
+    <main className="workspace">
+      <div className="title"><h1>Call monitor</h1><span>{active} active {active === 1 ? "call" : "calls"}</span></div>
+      <div className="grid"><aside><h2>Recent calls</h2>
+        {records.length === 0 && <p>Waiting for the first screened call.</p>}
+        {records.map(item => <button key={item.callSid} className={"pick " + (selected === item.callSid ? "selected" : "")}
+          aria-pressed={selected === item.callSid} onClick={() => { select(item.callSid); setNotice(""); }}>
+          <strong>{item.callSid}</strong><span>{label(item.state)}</span>
+        </button>)}
+      </aside>
+      {call ? <section className="details"><div className="card summary">
+        <div className="heading"><h2>Call overview</h2><span className={"badge " + band(call.peak_risk)}>{label(call.state)}</span></div>
+        <code>{call.callSid}</code>
+        <div className="meters"><Meter name="Current risk" value={call.current_risk}/><Meter name="Peak risk" value={call.peak_risk}/></div>
+        <fieldset disabled={busy || terminal(call) || connection !== "Live"}>
+          <legend>Caregiver controls</legend>
+          <button className="primary" disabled={call.peak_risk >= 70 || !call.turn_id} onClick={() => control("transfer")}>Approve transfer</button>
+          <button disabled={call.peak_risk < 70} onClick={() => control("rose")}>{call.rose_active ? "Stop Rose mode" : "Start Rose mode"}</button>
+          <button className="danger" onClick={() => control("hangup")}>Hang up</button>
+        </fieldset></div>
+        <section className="card"><h2>Verified evidence</h2>
+          {call.evidence.length ? call.evidence.map((s,i) => <blockquote key={i}><span>{label(s.category)} · Turn {s.turn_id}</span>“{s.quote}”</blockquote>)
+            : <p>No verified quotes for the latest assessment.</p>}</section>
+        <section className="card"><h2>Redacted transcript</h2>
+          {call.turns.map(t => <div className="utterance" key={t.id}><b>{t.role === "user" ? "Caller" : "Screener"}</b><span>{t.text}</span></div>)}
+          {!call.turns.length && <p>Waiting for speech.</p>}</section>
+      </section> : <section className="card empty"><h2>No call selected</h2><p>Incoming calls appear here as screening begins.</p></section>}
+      </div><div className={notice ? "toast" : ""} role="status">{notice}</div>
+    </main></>;
+}
+
