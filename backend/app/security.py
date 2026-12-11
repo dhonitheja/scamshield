@@ -1,3 +1,4 @@
+import hmac
 import os
 import re
 from urllib.parse import urlsplit, urlunsplit
@@ -11,12 +12,23 @@ from .config import public_origin, relay_url
 
 # Spoken transcripts may contain dashes or spaces between groups of digits.
 _SENSITIVE_NUMBER = re.compile(
-    r"(?<!\d)(?:\d{3}[- ]\d{2}[- ]\d{4}|\d(?:[ -]?\d){8,18}|\d{4,8})(?!\d)"
+    r"(?:\+?\d[ .-]*)?\(\d{3}\)[ .-]*\d{3}[ .-]*\d{4}"
+    r"|(?<!\d)\d(?:[ .-]?\d){3,}(?!\d)"
 )
+_EMAIL = re.compile(r"[\w.+%-]+@[\w.-]+\.[\w-]+")
 
 
 def redact(text: str) -> str:
-    return _SENSITIVE_NUMBER.sub("[redacted]", text)
+    return _SENSITIVE_NUMBER.sub("[redacted]", _EMAIL.sub("[redacted]", text))
+
+
+def require_dashboard(request: Request) -> None:
+    expected = os.getenv("DASHBOARD_TOKEN")
+    scheme, _, value = request.headers.get("authorization", "").partition(" ")
+    if (not expected or scheme.lower() != "bearer"
+            or not hmac.compare_digest(value.encode(), expected.encode())):
+        raise HTTPException(401, "Caregiver authentication required",
+                            headers={"WWW-Authenticate": "Bearer"})
 
 
 def _valid(url: str, fields: FormData | dict, signature: str) -> bool:

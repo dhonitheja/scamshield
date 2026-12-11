@@ -4,6 +4,7 @@ import hmac
 import json
 import os
 import secrets
+import time
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 
@@ -33,6 +34,12 @@ class CallSnapshot:
     urgent_alert_claimed: bool = False
     evidence: dict[str, int] = field(default_factory=dict)
     relay_id: str | None = None
+    rose_started_at: float | None = None
+    rose_deadline: float | None = None
+
+    @property
+    def rose_active(self) -> bool:
+        return self.rose_deadline is not None
 
     def risk_state(self):
         if self.peak_risk >= 70:
@@ -84,9 +91,37 @@ class CallStateMachine:
         """Idempotent setup, including reconnects and duplicate setup messages."""
         return await self._update(call_sid, lambda snapshot, *_: snapshot, create=True)
 
+    async def snapshot(self, call_sid: str) -> CallSnapshot:
+        return await self._update(call_sid, lambda s, *_: s)
+
+    async def set_rose(self, call_sid: str, *, enabled: bool, duration_seconds: int | None = None):
+        duration = (int(os.getenv("ROSE_DURATION_SECONDS", "120"))
+                    if duration_seconds is None else duration_seconds)
+        if type(duration) is not int or duration < 1:
+            raise ValueError("Invalid Rose duration")
+
+        def change(s, *_):
+            now = time.time()
+            if s.state != CallState.CONTAINMENT or not s.relay_id:
+                raise ValueError("Rose requires an active containment call")
+            if s.rose_active and now >= s.rose_deadline:
+                raise ValueError("Rose expired")
+            if enabled and not s.rose_active:
+                if s.rose_started_at is None:
+                    s.rose_started_at = now
+                deadline = min(now + duration, s.rose_started_at + 600)
+                if deadline <= now:
+                    raise ValueError("Rose time limit reached")
+                s.rose_deadline = deadline
+            elif not enabled:
+                s.rose_deadline = None
+            return s
+
+        return await self._update(call_sid, change)
+
     async def attach(self, call_sid: str, relay_id: str) -> CallSnapshot:
         def attach_relay(s, digest, pipe, key):
-            if s.state == CallState.MESSAGE_CLOSED:
+            if s.state in (CallState.MESSAGE_CLOSED, CallState.APPROVED_TRANSFER):
                 raise ValueError("Call is closed")
             if s.relay_id is not None:
                 # Supersede in-flight assessments and approvals on reconnection.
@@ -100,11 +135,10 @@ class CallStateMachine:
 
     async def begin_turn(self, call_sid: str, *, relay_id: str | None = None) -> int:
         def advance(s, digest, pipe, key):
-            if s.state == CallState.MESSAGE_CLOSED or (relay_id is not None and relay_id != s.relay_id):
+            if (s.state in (CallState.MESSAGE_CLOSED, CallState.APPROVED_TRANSFER)
+                    or (relay_id is not None and relay_id != s.relay_id)):
                 raise ValueError("Relay is no longer active")
             s.turn_id += 1
-            if s.state == CallState.APPROVED_TRANSFER:
-                s.state = s.risk_state()
             return s.turn_id
 
         return await self._update(call_sid, advance)
@@ -207,6 +241,7 @@ class CallStateMachine:
                 return s
             pipe.delete(key)
             s.state = CallState.MESSAGE_CLOSED
+            s.rose_deadline = None
             return s
 
         return await self._update(call_sid, close)

@@ -1,7 +1,9 @@
 """Per-connection ConversationRelay screening loop."""
 
 import asyncio
+import logging
 import os
+import time
 from uuid import uuid4
 from collections.abc import AsyncIterator
 from contextlib import aclosing, suppress
@@ -11,14 +13,17 @@ from anthropic import AsyncAnthropic
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from redis.exceptions import RedisError
 
-from .classifier import classify_turn
-from .personas import GREETING, SCREENER_PROMPT
+from .classifier import classify_turn, verify
+from .dashboard_api import publish_call
+from .personas import GREETING, ROSE_PROMPT, SCREENER_PROMPT
+from .twilio_webhooks import notify_risk, update_call
 from .security import redact, valid_ws_signature
 from .state_machine import CallState, CallStateMachine
 
 router = APIRouter()
 SILENCE_SECONDS = 15
 RESPONSE_SECONDS = 12
+CONTROL_POLL_SECONDS = 0.25
 REPROMPT = "Are you still there? Please tell me the reason for your call."
 FALLBACK = "Could you please repeat the reason for your call?"
 CLARIFY = "How does the resident know you, and how can your request be verified independently?"
@@ -26,14 +31,14 @@ CONTAIN = "I can take a message. Please leave your name and a brief reason for y
 History = list[dict[str, str]]
 
 
-async def stream_reply(history: History) -> AsyncIterator[str]:
+async def stream_reply(history: History, *, system=SCREENER_PROMPT) -> AsyncIterator[str]:
     # Anthropic conversations start with the first caller turn, after the greeting.
     first_user = next(i for i, turn in enumerate(history) if turn["role"] == "user")
     async with AsyncAnthropic(max_retries=0) as client:
         async with client.messages.stream(
             model=os.environ["ANTHROPIC_MODEL"],
             max_tokens=120,
-            system=SCREENER_PROMPT,
+            system=system,
             messages=history[first_user:],
         ) as response:
             async for token in response.text_stream:
@@ -62,10 +67,11 @@ class Conversation:
         self.playback["content"] += token
         await ws.send_json({"type": "text", "token": token, "last": last})
 
-    async def answer(self, ws: WebSocket, context: History) -> None:
+    async def answer(self, ws: WebSocket, context: History, *, rose=False) -> None:
         try:
             async with asyncio.timeout(RESPONSE_SECONDS):
-                async with aclosing(stream_reply(context)) as tokens:
+                stream = stream_reply(context, system=ROSE_PROMPT) if rose else stream_reply(context)
+                async with aclosing(stream) as tokens:
                     async for token in tokens:
                         await self.speak(ws, token, last=False)
         except WebSocketDisconnect:
@@ -81,6 +87,8 @@ class Conversation:
         snapshot = await asyncio.shield(assessment)
         if snapshot is None:
             await self.speak(ws, FALLBACK, last=True)
+        elif snapshot.rose_active:
+            await self.answer(ws, context, rose=True)
         elif snapshot.state == CallState.CONTAINMENT:
             await self.speak(ws, CONTAIN, last=True)
         elif snapshot.state == CallState.REVIEW:
@@ -89,11 +97,25 @@ class Conversation:
             await self.answer(ws, context)
 
 
-async def assess(machine, sid, turn_id, turns):
+async def deliver_alert(machine, sid, snapshot, signals):
+    try:
+        await notify_risk(machine, sid, snapshot, signals)
+    except Exception:
+        logging.getLogger(__name__).error("Caregiver SMS could not be delivered")
+
+
+async def assess(machine, sid, turn_id, turns, alerts):
     try:
         async with asyncio.timeout(RESPONSE_SECONDS):
             result = await classify_turn(turn_id, turns)
-            return await machine.apply_classification(sid, result, turns)
+            verified = verify(result, turn_id, turns)
+            snapshot = await machine.apply_classification(sid, verified, turns)
+            if snapshot is not None:
+                await publish_call(machine, sid, snapshot, evidence=verified.signals)
+                alert = asyncio.create_task(deliver_alert(machine, sid, snapshot, verified.signals))
+                alerts.add(alert)
+                alert.add_done_callback(alerts.discard)
+            return snapshot
     except Exception:
         # Leave the turn unassessed, so even a previously issued token cannot be used.
         return None
@@ -118,6 +140,7 @@ async def relay(ws: WebSocket) -> None:
     attached = False
     relay_id = uuid4().hex
     caller_turns = {}
+    alerts = set()
     try:
         setup = await asyncio.wait_for(ws.receive_json(), SILENCE_SECONDS)
         if not isinstance(setup, dict) or setup.get("type") != "setup" or not setup.get("callSid"):
@@ -125,24 +148,52 @@ async def relay(ws: WebSocket) -> None:
             return
         sid = setup["callSid"]
         machine = CallStateMachine.from_env()
-        await machine.attach(sid, relay_id)
+        snapshot = await machine.attach(sid, relay_id)
         attached = True
         session.begin_speech()
         await session.speak(ws, GREETING, last=True)
+        await publish_call(machine, sid, snapshot, transcript={"role": "assistant", "text": GREETING})
         loop = asyncio.get_running_loop()
         deadline = loop.time() + SILENCE_SECONDS
+        control_at = loop.time() + CONTROL_POLL_SECONDS
         reprompted = False
         while True:
+            if loop.time() >= control_at or (snapshot.rose_active and time.time() >= snapshot.rose_deadline):
+                prior_rose = snapshot.rose_active
+                snapshot = await machine.snapshot(sid)
+                if snapshot.relay_id != relay_id or snapshot.state == CallState.MESSAGE_CLOSED:
+                    await ws.close()
+                    return
+                if snapshot.rose_active and time.time() >= snapshot.rose_deadline:
+                    closed = await machine.close_message(sid, relay_id=relay_id)
+                    if closed.relay_id == relay_id:
+                        await cancel(reply)
+                        try:
+                            await ws.send_json({"type": "end"})
+                        finally:
+                            await asyncio.to_thread(update_call, sid, status="completed")
+                    await ws.close()
+                    return
+                if prior_rose and not snapshot.rose_active:
+                    await cancel(reply)
+                    reply = None
+                control_at = loop.time() + CONTROL_POLL_SECONDS
             if reader is None:
                 reader = asyncio.create_task(ws.receive_json())
             pending = {reader, reply} if reply else {reader}
+            wake = control_at if reply else min(control_at, deadline)
+            if snapshot.rose_active:
+                wake = min(wake, loop.time() + max(0, snapshot.rose_deadline - time.time()))
             done, _ = await asyncio.wait(
-                pending, timeout=None if reply else max(0, deadline - loop.time()),
+                pending, timeout=max(0, wake - loop.time()),
                 return_when=asyncio.FIRST_COMPLETED,
             )
             if reply is not None and reply in done:
                 await reply
                 reply = None
+                if session.playback and session.playback["content"]:
+                    await publish_call(machine, sid, await machine.snapshot(sid),
+                                       transcript={"role": "assistant", "text": session.playback["content"]})
                 deadline = loop.time() + SILENCE_SECONDS
             if reader in done:
                 msg = reader.result()
@@ -174,7 +225,9 @@ async def relay(ws: WebSocket) -> None:
                             turn_id = await machine.begin_turn(sid, relay_id=relay_id)
                             await cancel(assessment)
                             caller_turns[turn_id] = prompt
-                            assessment = asyncio.create_task(assess(machine, sid, turn_id, caller_turns.copy()))
+                            await publish_call(machine, sid, await machine.snapshot(sid),
+                                               transcript={"role": "user", "text": prompt})
+                            assessment = asyncio.create_task(assess(machine, sid, turn_id, caller_turns.copy(), alerts))
                             session.history.append({"role": "user", "content": redact(prompt)})
                             context = [turn.copy() for turn in session.history if turn["content"]]
                             session.begin_speech()
@@ -206,6 +259,10 @@ async def relay(ws: WebSocket) -> None:
         if machine is not None:
             try:
                 if attached:
-                    await machine.close_message(sid, relay_id=relay_id)
+                    closed = await machine.close_message(sid, relay_id=relay_id)
+                    if closed.relay_id == relay_id:
+                        await publish_call(machine, sid, closed)
             finally:
+                if alerts:
+                    await asyncio.gather(*alerts, return_exceptions=True)
                 await machine.redis.aclose()
