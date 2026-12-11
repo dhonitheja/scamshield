@@ -5,3 +5,13 @@ __pycache__/
 .claude-flow/
 .swarm/
 build.log
+.codex/
+.gemini/
+.jetro/
+.mcp.json
+CLAUDE.md
+parallel_team.py
+team_mcp.py
+build_spec.py
+*.docx
+docs/requirements/
