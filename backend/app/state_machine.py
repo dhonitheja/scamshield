@@ -4,11 +4,13 @@ import hmac
 import json
 import os
 import secrets
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 
 from redis.asyncio import Redis
 from redis.exceptions import WatchError
+
+from .classifier import Classification, risk_score, verify
 
 
 class CallState(StrEnum):
@@ -29,6 +31,7 @@ class CallSnapshot:
     assessed_turn: int = 0
     review_alert_claimed: bool = False
     urgent_alert_claimed: bool = False
+    evidence: dict[str, int] = field(default_factory=dict)
 
     def risk_state(self):
         if self.peak_risk >= 70:
@@ -96,10 +99,31 @@ class CallStateMachine:
         if type(current_risk) is not int or not 0 <= current_risk <= 100:
             raise ValueError("Expected a verified risk score in [0, 100]")
 
+        return await self._apply(call_sid, turn_id, lambda s: (current_risk, new_risk))
+
+    async def apply_classification(self, call_sid: str, result: Classification,
+                                   caller_turns: dict[int, str]) -> CallSnapshot | None:
+        turns = caller_turns.copy()
+        verified = verify(result, result.turn_id, turns)
+
+        def evaluate(s):
+            # Keep categories verified before this transcript window (e.g. on reconnect).
+            evidence = {kind: tid for kind, tid in s.evidence.items() if tid not in turns}
+            for signal in verified.signals:
+                kind = signal.category.value
+                evidence[kind] = max(evidence.get(kind, 0), signal.turn_id)
+            new_risk = any(tid > s.evidence.get(kind, 0) for kind, tid in evidence.items())
+            s.evidence = evidence
+            return risk_score(evidence), new_risk
+
+        return await self._apply(call_sid, result.turn_id, evaluate)
+
+    async def _apply(self, call_sid, turn_id, evaluate):
         def apply(s, digest, pipe, key):
             if (type(turn_id) is not int or turn_id != s.turn_id or turn_id <= s.assessed_turn
                     or s.state == CallState.MESSAGE_CLOSED):
                 return None
+            current_risk, new_risk = evaluate(s)
             increased = current_risk > s.current_risk
             s.assessed_turn = turn_id
             s.current_risk = current_risk
