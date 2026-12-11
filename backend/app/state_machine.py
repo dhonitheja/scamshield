@@ -1,0 +1,171 @@
+"""Deterministic call routing. Each transition commits atomically in Redis."""
+import hashlib
+import hmac
+import json
+import os
+import secrets
+from dataclasses import asdict, dataclass
+from enum import StrEnum
+
+from redis.asyncio import Redis
+from redis.exceptions import WatchError
+
+
+class CallState(StrEnum):
+    SCREENING = "SCREENING"
+    REVIEW = "REVIEW"
+    CONTAINMENT = "CONTAINMENT"
+    AWAITING_APPROVAL = "AWAITING_APPROVAL"
+    APPROVED_TRANSFER = "APPROVED_TRANSFER"
+    MESSAGE_CLOSED = "MESSAGE_CLOSED"
+
+
+@dataclass
+class CallSnapshot:
+    state: CallState = CallState.SCREENING
+    current_risk: int = 0
+    peak_risk: int = 0
+    turn_id: int = 0
+    assessed_turn: int = 0
+    review_alert_claimed: bool = False
+    urgent_alert_claimed: bool = False
+
+    def risk_state(self):
+        if self.peak_risk >= 70:
+            return CallState.CONTAINMENT
+        if self.current_risk >= 40:
+            return CallState.REVIEW
+        return CallState.SCREENING
+
+
+class CallStateMachine:
+    def __init__(self, redis_client: Redis, *, token_ttl: int = 120):
+        if type(token_ttl) is not int or not 1 <= token_ttl <= 300:
+            raise ValueError("Approval TTL must be 1-300 seconds")
+        self.redis = redis_client
+        self.token_ttl = token_ttl
+
+    @classmethod
+    def from_env(cls):
+        return cls(Redis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379/0")))
+
+    async def _update(self, call_sid, transition, *, create=False):
+        if not isinstance(call_sid, str) or not call_sid.strip():
+            raise ValueError("Missing call SID")
+        # Use distinct, same-slot keys regardless of punctuation in a call SID.
+        tag = hashlib.sha256(call_sid.encode()).hexdigest()
+        key = f"scamshield:{{{tag}}}:state"
+        token_key = f"scamshield:{{{tag}}}:approval"
+        while True:
+            async with self.redis.pipeline(transaction=True) as pipe:
+                try:
+                    await pipe.watch(key, token_key)
+                    raw, digest = await pipe.mget(key, token_key)
+                    if raw is None and not create:
+                        raise KeyError("Unknown call SID")
+                    snapshot = CallSnapshot(**json.loads(raw)) if raw else CallSnapshot()
+                    snapshot.state = CallState(snapshot.state)
+                    # Redis expires the credential even when no worker is connected.
+                    if snapshot.state == CallState.AWAITING_APPROVAL and digest is None:
+                        snapshot.state = snapshot.risk_state()
+                    pipe.multi()
+                    result = transition(snapshot, digest, pipe, token_key)
+                    pipe.set(key, json.dumps(asdict(snapshot)))
+                    await pipe.execute()
+                    return result
+                except WatchError:
+                    continue
+
+    async def start(self, call_sid: str) -> CallSnapshot:
+        """Idempotent setup, including reconnects and duplicate setup messages."""
+        return await self._update(call_sid, lambda snapshot, *_: snapshot, create=True)
+
+    async def begin_turn(self, call_sid: str) -> int:
+        def advance(s, digest, pipe, key):
+            if s.state == CallState.MESSAGE_CLOSED:
+                raise ValueError("Call is closed")
+            s.turn_id += 1
+            if s.state == CallState.APPROVED_TRANSFER:
+                s.state = s.risk_state()
+            return s.turn_id
+
+        return await self._update(call_sid, advance)
+
+    async def apply_risk(self, call_sid: str, turn_id: int, current_risk: int,
+                         *, new_risk: bool = False) -> CallSnapshot | None:
+        if type(current_risk) is not int or not 0 <= current_risk <= 100:
+            raise ValueError("Expected a verified risk score in [0, 100]")
+
+        def apply(s, digest, pipe, key):
+            if (type(turn_id) is not int or turn_id != s.turn_id or turn_id <= s.assessed_turn
+                    or s.state == CallState.MESSAGE_CLOSED):
+                return None
+            increased = current_risk > s.current_risk
+            s.assessed_turn = turn_id
+            s.current_risk = current_risk
+            s.peak_risk = max(s.peak_risk, current_risk)
+            if new_risk or increased or s.state != CallState.AWAITING_APPROVAL:
+                pipe.delete(key)
+                s.state = s.risk_state()
+            return s
+
+        return await self._update(call_sid, apply)
+
+    async def issue_approval(self, call_sid: str) -> str:
+        """Issue the bearer secret for delivery via the trusted caregiver channel."""
+        token = secrets.token_urlsafe(32)
+
+        def issue(s, digest, pipe, key):
+            if (s.peak_risk >= 70 or s.turn_id != s.assessed_turn or not s.assessed_turn
+                    or s.state in (CallState.MESSAGE_CLOSED, CallState.APPROVED_TRANSFER)):
+                raise ValueError("Call is ineligible for approval")
+            pipe.set(key, hashlib.sha256(token.encode()).hexdigest(), ex=self.token_ttl)
+            s.state = CallState.AWAITING_APPROVAL
+            return token
+
+        return await self._update(call_sid, issue)
+
+    async def approve_transfer(self, call_sid: str, token: str, *, authenticated: bool) -> bool:
+        """Caller ID and allowlist membership confer no transfer authority."""
+        if authenticated is not True or not isinstance(token, str) or not token:
+            return False
+        candidate = hashlib.sha256(token.encode()).hexdigest()
+
+        def redeem(s, digest, pipe, key):
+            if (s.state != CallState.AWAITING_APPROVAL or s.assessed_turn != s.turn_id
+                    or s.peak_risk >= 70 or digest is None):
+                return False
+            stored = digest.decode() if isinstance(digest, bytes) else digest
+            if not hmac.compare_digest(candidate, stored):
+                return False
+            pipe.delete(key)
+            s.state = CallState.APPROVED_TRANSFER
+            return True
+
+        return await self._update(call_sid, redeem)
+
+    async def claim_alert(self, call_sid: str, band: str) -> bool:
+        """Reserve at most one Review and one Urgent notification per call."""
+        if band not in ("Review", "Urgent"):
+            raise ValueError("Unknown alert band")
+
+        def claim(s, *_):
+            if s.state == CallState.MESSAGE_CLOSED:
+                return False
+            if band == "Review" and 40 <= s.current_risk < 70 and s.peak_risk < 70 and not s.review_alert_claimed:
+                s.review_alert_claimed = True
+                return True
+            if band == "Urgent" and s.peak_risk >= 70 and not s.urgent_alert_claimed:
+                s.urgent_alert_claimed = True
+                return True
+            return False
+
+        return await self._update(call_sid, claim)
+
+    async def close_message(self, call_sid: str) -> CallSnapshot:
+        def close(s, digest, pipe, key):
+            pipe.delete(key)
+            s.state = CallState.MESSAGE_CLOSED
+            return s
+
+        return await self._update(call_sid, close)
