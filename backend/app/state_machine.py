@@ -32,6 +32,7 @@ class CallSnapshot:
     review_alert_claimed: bool = False
     urgent_alert_claimed: bool = False
     evidence: dict[str, int] = field(default_factory=dict)
+    relay_id: str | None = None
 
     def risk_state(self):
         if self.peak_risk >= 70:
@@ -83,10 +84,24 @@ class CallStateMachine:
         """Idempotent setup, including reconnects and duplicate setup messages."""
         return await self._update(call_sid, lambda snapshot, *_: snapshot, create=True)
 
-    async def begin_turn(self, call_sid: str) -> int:
-        def advance(s, digest, pipe, key):
+    async def attach(self, call_sid: str, relay_id: str) -> CallSnapshot:
+        def attach_relay(s, digest, pipe, key):
             if s.state == CallState.MESSAGE_CLOSED:
                 raise ValueError("Call is closed")
+            if s.relay_id is not None:
+                # Supersede in-flight assessments and approvals on reconnection.
+                s.turn_id += 1
+            pipe.delete(key)
+            s.state = s.risk_state()
+            s.relay_id = relay_id
+            return s
+
+        return await self._update(call_sid, attach_relay, create=True)
+
+    async def begin_turn(self, call_sid: str, *, relay_id: str | None = None) -> int:
+        def advance(s, digest, pipe, key):
+            if s.state == CallState.MESSAGE_CLOSED or (relay_id is not None and relay_id != s.relay_id):
+                raise ValueError("Relay is no longer active")
             s.turn_id += 1
             if s.state == CallState.APPROVED_TRANSFER:
                 s.state = s.risk_state()
@@ -186,8 +201,10 @@ class CallStateMachine:
 
         return await self._update(call_sid, claim)
 
-    async def close_message(self, call_sid: str) -> CallSnapshot:
+    async def close_message(self, call_sid: str, *, relay_id: str | None = None) -> CallSnapshot:
         def close(s, digest, pipe, key):
+            if relay_id is not None and s.relay_id != relay_id:
+                return s
             pipe.delete(key)
             s.state = CallState.MESSAGE_CLOSED
             return s

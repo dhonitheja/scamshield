@@ -2,21 +2,27 @@
 
 import asyncio
 import os
+from uuid import uuid4
 from collections.abc import AsyncIterator
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 
 from anthropic import AsyncAnthropic
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from redis.exceptions import RedisError
 
+from .classifier import classify_turn
 from .personas import GREETING, SCREENER_PROMPT
-from .security import valid_ws_signature
+from .security import redact, valid_ws_signature
+from .state_machine import CallState, CallStateMachine
 
 router = APIRouter()
 SILENCE_SECONDS = 15
 RESPONSE_SECONDS = 12
 REPROMPT = "Are you still there? Please tell me the reason for your call."
 FALLBACK = "Could you please repeat the reason for your call?"
+CLARIFY = "How does the resident know you, and how can your request be verified independently?"
+CONTAIN = "I can take a message. Please leave your name and a brief reason for your call."
 History = list[dict[str, str]]
 
 
@@ -70,6 +76,28 @@ class Conversation:
             return
         await self.speak(ws, "" if self.playback["content"] else FALLBACK, last=True)
 
+    async def screened_answer(self, ws, context, assessment):
+        # Barge-in interrupts playback without cancelling verification of the caller turn.
+        snapshot = await asyncio.shield(assessment)
+        if snapshot is None:
+            await self.speak(ws, FALLBACK, last=True)
+        elif snapshot.state == CallState.CONTAINMENT:
+            await self.speak(ws, CONTAIN, last=True)
+        elif snapshot.state == CallState.REVIEW:
+            await self.speak(ws, CLARIFY, last=True)
+        else:
+            await self.answer(ws, context)
+
+
+async def assess(machine, sid, turn_id, turns):
+    try:
+        async with asyncio.timeout(RESPONSE_SECONDS):
+            result = await classify_turn(turn_id, turns)
+            return await machine.apply_classification(sid, result, turns)
+    except Exception:
+        # Leave the turn unassessed, so even a previously issued token cannot be used.
+        return None
+
 
 async def cancel(task: asyncio.Task | None) -> None:
     if task is not None:
@@ -86,11 +114,19 @@ async def relay(ws: WebSocket) -> None:
     await ws.accept()
     session = Conversation()
     reader = reply = None
+    machine = assessment = None
+    attached = False
+    relay_id = uuid4().hex
+    caller_turns = {}
     try:
         setup = await asyncio.wait_for(ws.receive_json(), SILENCE_SECONDS)
         if not isinstance(setup, dict) or setup.get("type") != "setup" or not setup.get("callSid"):
             await ws.close(code=1008)
             return
+        sid = setup["callSid"]
+        machine = CallStateMachine.from_env()
+        await machine.attach(sid, relay_id)
+        attached = True
         session.begin_speech()
         await session.speak(ws, GREETING, last=True)
         loop = asyncio.get_running_loop()
@@ -135,10 +171,14 @@ async def relay(ws: WebSocket) -> None:
                         reprompted = False
                         if msg.get("last") is True:
                             await cancel(reply)
-                            session.history.append({"role": "user", "content": prompt})
+                            turn_id = await machine.begin_turn(sid, relay_id=relay_id)
+                            await cancel(assessment)
+                            caller_turns[turn_id] = prompt
+                            assessment = asyncio.create_task(assess(machine, sid, turn_id, caller_turns.copy()))
+                            session.history.append({"role": "user", "content": redact(prompt)})
                             context = [turn.copy() for turn in session.history if turn["content"]]
                             session.begin_speech()
-                            reply = asyncio.create_task(session.answer(ws, context))
+                            reply = asyncio.create_task(session.screened_answer(ws, context, assessment))
                     elif msg.get("last") is True and reply is None:
                         deadline = loop.time()
             if reply is None and loop.time() >= deadline:
@@ -152,6 +192,8 @@ async def relay(ws: WebSocket) -> None:
                 deadline = loop.time() + SILENCE_SECONDS
     except WebSocketDisconnect:
         pass
+    except RedisError:
+        await ws.close(code=1011)
     except (ValueError, KeyError, TimeoutError):
         await ws.close(code=1008)
     finally:
@@ -160,3 +202,10 @@ async def relay(ws: WebSocket) -> None:
             await cancel(reader)
         if reply is not None and not reply.done():
             await cancel(reply)
+        await cancel(assessment)
+        if machine is not None:
+            try:
+                if attached:
+                    await machine.close_message(sid, relay_id=relay_id)
+            finally:
+                await machine.redis.aclose()
