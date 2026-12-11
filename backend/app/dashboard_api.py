@@ -1,0 +1,132 @@
+"""Authenticated caregiver controls and a replayable stream of redacted call events."""
+import hashlib
+import json
+import re
+import secrets
+from contextlib import contextmanager
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field, StrictBool
+
+from . import twilio_webhooks
+from .security import redact, require_dashboard
+from .state_machine import CallState, CallStateMachine
+
+router = APIRouter(prefix="/api", dependencies=[Depends(require_dashboard)])
+STREAM = "scamshield:dashboard:events"
+
+
+async def get_machine():
+    machine = CallStateMachine.from_env()
+    try:
+        yield machine
+    finally:
+        await machine.redis.aclose()
+
+
+async def publish_call(machine, sid, snapshot, *, transcript=None, evidence=None):
+    payload = {
+        "callSid": sid, "state": snapshot.state, "turn_id": snapshot.turn_id,
+        "current_risk": snapshot.current_risk, "peak_risk": snapshot.peak_risk,
+        "rose_active": getattr(snapshot, "rose_active", False),
+    }
+    if transcript is not None:
+        payload["transcript"] = {"role": transcript["role"], "text": redact(transcript["text"])}
+    if evidence is not None:
+        payload["evidence"] = [
+            {"category": s.category.value, "turn_id": s.turn_id, "quote": redact(s.quote)}
+            for s in evidence
+        ]
+    await machine.redis.xadd(STREAM, {"event": json.dumps(payload)}, maxlen=2000)
+
+
+async def stream_events(redis, cursor):
+    while True:
+        batches = await redis.xread({STREAM: cursor}, count=64, block=15000)
+        if not batches:
+            yield ": heartbeat\n\n"
+        for _, events in batches:
+            for entry_id, fields in events:
+                cursor = entry_id.decode() if isinstance(entry_id, bytes) else entry_id
+                data = fields.get("event") or fields[b"event"]
+                if isinstance(data, bytes):
+                    data = data.decode()
+                yield f"id: {cursor}\nevent: call\ndata: {data}\n\n"
+
+
+@router.get("/events")
+async def events(last_event_id: str = Header("0-0"), machine=Depends(get_machine)):
+    if not re.fullmatch(r"[0-9]{1,19}-[0-9]{1,19}", last_event_id):
+        raise HTTPException(400, "Invalid event cursor")
+    return StreamingResponse(stream_events(machine.redis, last_event_id),
+                             media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+class TokenRequest(BaseModel):
+    action: Literal["transfer", "hangup"]
+
+
+class Credential(BaseModel):
+    token: str = Field(min_length=1, max_length=128)
+
+
+class RoseRequest(BaseModel):
+    enabled: StrictBool
+
+
+@contextmanager
+def call_errors():
+    try:
+        yield
+    except KeyError:
+        raise HTTPException(404, "Unknown call") from None
+    except ValueError:
+        raise HTTPException(409, "Action unavailable or credential expired") from None
+
+
+def hangup_key(sid, token):
+    digest = hashlib.sha256(f"{sid}\0{token}".encode()).hexdigest()
+    return f"scamshield:hangup:{digest}"
+
+
+@router.post("/calls/{sid}/token")
+async def issue_token(sid: str, body: TokenRequest, response: Response, machine=Depends(get_machine)):
+    with call_errors():
+        if body.action == "transfer":
+            token = await machine.issue_approval(sid)
+        else:
+            snapshot = await machine.snapshot(sid)
+            if snapshot.state == CallState.MESSAGE_CLOSED:
+                raise ValueError("Closed")
+            token = secrets.token_urlsafe(32)
+            await machine.redis.set(hangup_key(sid, token), "1", ex=machine.token_ttl)
+    response.headers["Cache-Control"] = "no-store"
+    return {"token": token}
+
+
+@router.post("/calls/{sid}/transfer", status_code=204)
+async def transfer(sid: str, body: Credential, machine=Depends(get_machine)):
+    with call_errors():
+        await twilio_webhooks.transfer_call(machine, sid, body.token)
+    return Response(status_code=204)
+
+
+@router.post("/calls/{sid}/hangup", status_code=204)
+async def hangup(sid: str, body: Credential, machine=Depends(get_machine)):
+    with call_errors():
+        if not await machine.redis.delete(hangup_key(sid, body.token)):
+            raise ValueError("Invalid credential")
+        await twilio_webhooks.hangup_call(machine, sid)
+    return Response(status_code=204)
+
+
+@router.post("/calls/{sid}/rose", status_code=204)
+async def rose(sid: str, body: RoseRequest, machine=Depends(get_machine)):
+    with call_errors():
+        snapshot = await machine.set_rose(sid, enabled=body.enabled)
+        await publish_call(machine, sid, snapshot)
+    return Response(status_code=204)
+
