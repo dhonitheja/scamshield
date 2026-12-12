@@ -5,12 +5,12 @@ type: "functional"
 priority: "P0"
 status: "accepted"
 implementation_status: "implemented"
-version: "1.0"
+version: "1.1"
 created: "2026-12-11"
 author: "requirement-author-agent"
 reviewer: "requirement-reviewer-agent"
-source_files: ["backend/app/twilio_webhooks.py:55-85", "backend/app/twilio_webhooks.py:31-52", "backend/app/state_machine.py:220-236", "backend/app/ws_relay.py:100-105"]
-test_files: ["tests/test_twilio_webhooks.py::test_max_one_alert_per_band_and_closed_transfer_gate", "tests/test_adversarial.py::test_sms_bursts_and_reserved_commands", "tests/test_adversarial.py::test_private_caller_data_redacted_through_relay_alert_and_replay"]
+source_files: ["backend/app/twilio_webhooks.py `notify_risk`", "backend/app/state_machine.py:220-236", "backend/app/ws_relay.py:100-105"]
+test_files: ["tests/test_twilio_webhooks.py::test_max_one_alert_per_band_and_closed_transfer_gate", "tests/test_adversarial.py::test_sms_bursts_and_reserved_commands", "tests/test_adversarial.py::test_private_caller_data_redacted_through_relay_alert_and_replay", "tests/test_twilio_failures.py"]
 depends_on: ["FR-005", "FR-006", "FR-007"]
 implements: ["US-007", "US-017"]
 spec_refs: ["IDEA.md §4 (Review / Urgent alerts; redact before SMS)"]
@@ -30,10 +30,10 @@ Urgent SHALL apply when `peak_risk >= 70`; Review when `current_risk >= 40` othe
 - AC-1: Risk 39 sends nothing; 40-69 sends Review; peak >= 70 sends Urgent.
 
 ### FR-008.2: Rate limit
-`claim_alert` SHALL atomically allow at most one Review (`40 <= current < 70`, `peak < 70`) and one Urgent per call, and none after close.
+`claim_alert` SHALL atomically allow at most one Review (`40 <= current < 70`, `peak < 70`) and one Urgent per call, and none after close. The limit is at most one successful SMS per band: a send that fails before Twilio accepts it releases the claim (`release_alert`, ADR-014) so a later turn may retry; a duplicate is possible after an ambiguous timeout (accepted risk).
 
 **Acceptance Criteria:**
-- AC-1: Repeated or concurrent notifications produce at most 1 Review and 1 Urgent SMS.
+- AC-1: Repeated or concurrent notifications produce at most 1 successful Review and 1 successful Urgent SMS; after a failed pre-delivery send the next assessed turn re-sends once (tests/test_twilio_failures.py).
 - AC-2: An unknown band raises `ValueError`.
 
 ### FR-008.3: Skipped when unconfigured
@@ -73,10 +73,10 @@ Known gap: the claim is consumed before sending, so a send failure loses that ba
 ## Traceability
 | Sub-req | Test file | Source reference |
 |---------|-----------|-----------------|
-| FR-008.1 | tests/test_twilio_webhooks.py::test_max_one_alert_per_band_and_closed_transfer_gate | twilio_webhooks.py:55-62 |
+| FR-008.1 | tests/test_twilio_webhooks.py::test_max_one_alert_per_band_and_closed_transfer_gate | twilio_webhooks.py `notify_risk` |
 | FR-008.2 | same; tests/test_adversarial.py::test_sms_bursts_and_reserved_commands | state_machine.py:220-236 |
-| FR-008.3 | none | twilio_webhooks.py:62-63 |
-| FR-008.4 | tests/test_twilio_webhooks.py | twilio_webhooks.py:51,67-71 |
-| FR-008.5 | tests/test_adversarial.py::test_private_caller_data_redacted_through_relay_alert_and_replay | twilio_webhooks.py:72-85 |
-| FR-008.6 | none | twilio_webhooks.py:31-35 |
-| FR-008.7 | none | ws_relay.py:100-105 |
+| FR-008.3 | none | twilio_webhooks.py `notify_risk` |
+| FR-008.4 | tests/test_twilio_webhooks.py | twilio_webhooks.py `code_key`, `notify_risk` |
+| FR-008.5 | tests/test_adversarial.py::test_private_caller_data_redacted_through_relay_alert_and_replay | twilio_webhooks.py `notify_risk` |
+| FR-008.6 | none | twilio_webhooks.py `phone` |
+| FR-008.7 | tests/test_twilio_failures.py::test_deliver_alert_logs_class_only | ws_relay.py `deliver_alert` |

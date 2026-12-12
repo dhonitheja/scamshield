@@ -7,7 +7,7 @@ Twilio submits `application/x-www-form-urlencoded` requests with the `X-Twilio-S
 | Route | Typical fields | Success |
 | --- | --- | --- |
 | `POST /twilio/voice` | `CallSid`, `From`, `To` | 200 with `application/xml` TwiML |
-| `POST /twilio/sms` | `From`, `To`, `Body` | 200 with empty TwiML for accepted or ignored caregiver commands |
+| `POST /twilio/sms` | `From`, `To`, `Body` | 200 with empty TwiML for accepted, ignored or failed caregiver commands (including a Twilio failure or a missing `SENIOR_PHONE_NUMBER`); 403 for an unrecognized or unconfigured caregiver channel |
 | `POST /twilio/status` | `CallSid`, `CallStatus` | 204 with an empty body, including on repeat delivery |
 
 On a terminal `CallStatus` (`completed`, `failed`, `busy`, `no-answer` or `canceled`, matched exactly) the status callback closes the call state as `MESSAGE_CLOSED` and publishes one closing dashboard event; any relay still attached to that call exits within one control poll. Non-terminal statuses and unknown call SIDs are ignored and create no state. A Redis failure returns 500 so the error is visible to operators; Twilio does not retry voice status callbacks on 5xx by default, so the relay's own cleanup remains the primary close path. Twilio only calls this route when the phone number's "Call status changes" webhook (or a `StatusCallback`) is set to `https://<PUBLIC_BASE_URL>/twilio/status`; nothing in this service configures that for you.
@@ -56,14 +56,14 @@ The server sends incremental replies as text messages, preserving spaces between
 
 ## Caregiver SMS
 
-Each Review or Urgent alert includes a call code of ten hexadecimal characters. Review can also include a transfer token if the call is eligible. Each code maps to one call SID and expires after 120 seconds by default. The service reserves at most one alert of each band per call.
+Each Review or Urgent alert includes a call code of ten hexadecimal characters. Review can also include a transfer token if the call is eligible. Each code maps to one call SID and expires after 120 seconds by default. The service reserves at most one successful alert of each band per call. If a send fails before Twilio accepts it, the reservation is released and a later assessed turn can send again, so a duplicate is possible after an ambiguous timeout.
 
 | SMS body | Effect |
 | --- | --- |
 | `HANGUP <call-code>` | Consumes the code, closes call state and requests call completion through Twilio. |
 | `APPROVE <call-code> <token>` | Redeems the call's current transfer credential and instructs Twilio to dial the configured senior number. |
 
-The signed SMS form must come from `CAREGIVER_PHONE_NUMBER` and be addressed to `TWILIO_PHONE_NUMBER`. A mismatch returns 403. Keywords and hexadecimal codes are case-insensitive. Transfer tokens are case-sensitive. The parser splits on whitespace and requires the exact argument count. Unknown commands, expired codes and invalid or replayed credentials return `<Response/>` without a new call update. END, STOP and CANCEL have no application hangup behavior. A 200 acknowledgment alone does not confirm a call action.
+The signed SMS form must come from `CAREGIVER_PHONE_NUMBER` and be addressed to `TWILIO_PHONE_NUMBER`. A mismatch, or an unset or invalid `CAREGIVER_PHONE_NUMBER` or `TWILIO_PHONE_NUMBER`, returns 403 before any code is consumed. If the Twilio update fails after a command is accepted, the response is still empty TwiML: a `HANGUP` code is consumed and the call state is closed (the end is attempted twice), and an `APPROVE` token is consumed with the state left at `APPROVED_TRANSFER` (transfer is attempted once). A missing `SENIOR_PHONE_NUMBER` returns empty TwiML and consumes nothing. Keywords and hexadecimal codes are case-insensitive. Transfer tokens are case-sensitive. The parser splits on whitespace and requires the exact argument count. Unknown commands, expired codes and invalid or replayed credentials return `<Response/>` without a new call update. END, STOP and CANCEL have no application hangup behavior. A 200 acknowledgment alone does not confirm a call action.
 
 ## Dashboard REST
 
@@ -72,8 +72,8 @@ Supply `Authorization: Bearer <DASHBOARD_TOKEN>` on every `/api` request, includ
 | Method and path | Request body | Success |
 | --- | --- | --- |
 | `POST /api/calls/{sid}/token` | `{"action":"transfer"}` or `{"action":"hangup"}` | 200, `{"token":"..."}`, with `Cache-Control: no-store`. |
-| `POST /api/calls/{sid}/transfer` | `{"token":"..."}` | 204 after the Twilio call update. The server supplies the dial destination. |
-| `POST /api/calls/{sid}/hangup` | `{"token":"..."}` | 204 after closing state and requesting call completion. |
+| `POST /api/calls/{sid}/transfer` | `{"token":"..."}` | 204 after the Twilio call update. The server supplies the dial destination. 502 if the Twilio update fails (one attempt; the credential is consumed). A missing `SENIOR_PHONE_NUMBER` returns 500. |
+| `POST /api/calls/{sid}/hangup` | `{"token":"..."}` | 204 after closing state and requesting call completion. 502 if the Twilio update fails after two attempts; the state is already closed and the credential consumed. |
 | `POST /api/calls/{sid}/rose` | `{"enabled":true}` or `{"enabled":false}` | 204 after updating the active containment call and publishing its state. |
 
 Action credentials are call-bound, single-use and short-lived (120 seconds by default). Transfer requires a completed assessment of the latest caller turn and peak risk below 70. A fresh transfer token replaces the previous one. A hangup credential is specific to that action. Rose takes a JSON boolean and requires an active containment relay. Re-enabling it cannot move the deadline past ten minutes from first activation.

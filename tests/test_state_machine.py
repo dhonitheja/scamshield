@@ -180,3 +180,40 @@ def test_close_message_default_unchanged():
         assert again is not None and again.relay_id == "relay"
 
     asyncio.run(scenario())
+
+
+# NFR-003.7, FR-008.2 AC-1 (ADR-014): release_alert undoes a claim so a later turn can re-send; it is idempotent,
+# a no-op on a closed call, rejects unknown bands and never creates state for an unknown SID.
+def test_release_alert_reclaims_and_skips_closed_calls():
+    async def scenario():
+        machine = CallStateMachine(FakeRedis())
+        await machine.start("A")
+        await assess(machine, 45)
+        assert await machine.claim_alert("A", "Review") is True
+        assert await machine.claim_alert("A", "Review") is False
+        await machine.release_alert("A", "Review")
+        await machine.release_alert("A", "Review")  # idempotent
+        assert (await machine.snapshot("A")).review_alert_claimed is False
+        assert await machine.claim_alert("A", "Review") is True
+
+        await assess(machine, 75)
+        assert await machine.claim_alert("A", "Urgent") is True
+        await machine.release_alert("A", "Urgent")
+        assert (await machine.snapshot("A")).urgent_alert_claimed is False
+        assert await machine.claim_alert("A", "Urgent") is True
+
+        await machine.close_message("A")
+        await machine.release_alert("A", "Urgent")
+        await machine.release_alert("A", "Review")
+        closed = await machine.snapshot("A")
+        assert closed.urgent_alert_claimed is True and closed.review_alert_claimed is True
+        assert await machine.claim_alert("A", "Urgent") is False
+
+        with pytest.raises(ValueError):
+            await machine.release_alert("A", "Other")
+        with pytest.raises(KeyError):
+            await machine.release_alert("missing", "Review")
+        with pytest.raises(KeyError):
+            await machine.snapshot("missing")  # no state was created
+
+    asyncio.run(scenario())

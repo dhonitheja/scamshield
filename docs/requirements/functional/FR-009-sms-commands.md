@@ -5,12 +5,12 @@ type: "functional"
 priority: "P0"
 status: "accepted"
 implementation_status: "implemented"
-version: "1.0"
+version: "1.1"
 created: "2026-12-11"
 author: "requirement-author-agent"
 reviewer: "requirement-reviewer-agent"
-source_files: ["backend/app/twilio_webhooks.py:102-128"]
-test_files: ["tests/test_twilio_webhooks.py::test_authenticated_hangup_ignores_optouts_and_replay", "tests/test_twilio_webhooks.py::test_approval_call_binding_single_use_and_fixed_destination", "tests/test_adversarial.py::test_sms_bursts_and_reserved_commands"]
+source_files: ["backend/app/twilio_webhooks.py `sms`"]
+test_files: ["tests/test_twilio_webhooks.py::test_authenticated_hangup_ignores_optouts_and_replay", "tests/test_twilio_webhooks.py::test_approval_call_binding_single_use_and_fixed_destination", "tests/test_adversarial.py::test_sms_bursts_and_reserved_commands", "tests/test_twilio_failures.py"]
 depends_on: ["FR-007", "FR-008", "FR-010"]
 implements: ["US-008", "US-009"]
 spec_refs: ["IDEA.md §4 (HANGUP <call-code>, never END/STOP/CANCEL)"]
@@ -24,11 +24,11 @@ spec_refs: ["IDEA.md §4 (HANGUP <call-code>, never END/STOP/CANCEL)"]
 ## Requirements
 
 ### FR-009.1: Channel binding
-The request SHALL be rejected 403 unless `From == CAREGIVER_PHONE_NUMBER` and `To == TWILIO_PHONE_NUMBER`; an unset or invalid setting SHALL fail (RuntimeError, 500). The Twilio signature guard (FR-001.3 AC-1) SHALL apply first.
+The request SHALL be rejected 403 unless `From == CAREGIVER_PHONE_NUMBER` and `To == TWILIO_PHONE_NUMBER`; an unset or invalid setting is an unconfigured channel and SHALL also return 403 (fail closed, before any Redis access, so no code is consumed). The Twilio signature guard (FR-001.3 AC-1) SHALL apply first.
 
 **Acceptance Criteria:**
 - AC-1: A different `From` or `To` returns 403 and performs no action.
-- AC-2: Unset `CAREGIVER_PHONE_NUMBER` does not act on any command.
+- AC-2: Unset or invalid `CAREGIVER_PHONE_NUMBER` or `TWILIO_PHONE_NUMBER` returns 403 (not 500) and does not act on any command (tests/test_twilio_failures.py::test_sms_unconfigured_channel_403).
 
 ### FR-009.2: Grammar
 The body SHALL be parsed as whitespace-split tokens; `HANGUP` requires exactly 2 tokens, `APPROVE` exactly 3; command word is case-insensitive; the code SHALL match `[0-9A-Fa-f]{10}`. Anything else SHALL be ignored.
@@ -57,19 +57,19 @@ APPROVE SHALL look up the call by code (non-consuming `GET`) and call `transfer_
 - AC-1: A valid code+token transfers once; replay and wrong token do nothing.
 
 ### FR-009.6: Uniform response
-All handled requests that pass auth SHALL return 200 with empty TwiML `<Response/>`; `KeyError`/`ValueError` SHALL be swallowed.
+All handled requests that pass auth SHALL return 200 with empty TwiML `<Response/>`; `KeyError`, `ValueError`, `RuntimeError` (missing `SENIOR_PHONE_NUMBER`) and `TwilioCallError` (Twilio REST failure after `twilio_call` retries) SHALL be swallowed.
 
 **Acceptance Criteria:**
 - AC-1: Valid, invalid, and replayed commands return identical 200 bodies.
 
-Known gap: Twilio REST failures (non-ValueError) propagate as 500.
+A Twilio REST failure returns `<Response/>`; a consumed HANGUP code or approval token stays consumed (ADR-014, `test_sms_hangup_retries_then_closes`, `test_sms_approve_failure_empty_twiml_token_consumed`).
 
 ## Traceability
 | Sub-req | Test file | Source reference |
 |---------|-----------|-----------------|
-| FR-009.1 | tests/test_twilio_webhooks.py::test_authenticated_hangup_ignores_optouts_and_replay | twilio_webhooks.py:105-106 |
-| FR-009.2 | none for whitespace tolerance and non-hex/wrong-length codes (untested); tests/test_adversarial.py::test_sms_bursts_and_reserved_commands covers other grammar cases (unverified per-case) | twilio_webhooks.py:107-112 |
-| FR-009.3 | tests/test_twilio_webhooks.py::test_authenticated_hangup_ignores_optouts_and_replay | twilio_webhooks.py:110-112 |
-| FR-009.4 | replay only: tests/test_twilio_webhooks.py::test_authenticated_hangup_ignores_optouts_and_replay; expired and other-call codes: untested | twilio_webhooks.py:113-120 |
-| FR-009.5 | tests/test_twilio_webhooks.py::test_approval_call_binding_single_use_and_fixed_destination | twilio_webhooks.py:113-122 |
-| FR-009.6 | tests/test_twilio_webhooks.py | twilio_webhooks.py:109,123-127 |
+| FR-009.1 | tests/test_twilio_webhooks.py::test_authenticated_hangup_ignores_optouts_and_replay; tests/test_twilio_failures.py::test_sms_unconfigured_channel_403 | twilio_webhooks.py `sms` |
+| FR-009.2 | none for whitespace tolerance and non-hex/wrong-length codes (untested); tests/test_adversarial.py::test_sms_bursts_and_reserved_commands covers other grammar cases (unverified per-case) | twilio_webhooks.py `sms` |
+| FR-009.3 | tests/test_twilio_webhooks.py::test_authenticated_hangup_ignores_optouts_and_replay | twilio_webhooks.py `sms` |
+| FR-009.4 | replay only: tests/test_twilio_webhooks.py::test_authenticated_hangup_ignores_optouts_and_replay; expired and other-call codes: untested | twilio_webhooks.py `sms` |
+| FR-009.5 | tests/test_twilio_webhooks.py::test_approval_call_binding_single_use_and_fixed_destination | twilio_webhooks.py `sms` |
+| FR-009.6 | tests/test_twilio_webhooks.py; tests/test_twilio_failures.py | twilio_webhooks.py `sms` |

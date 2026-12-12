@@ -14,8 +14,9 @@ These requirements describe ScamShield 0.2.0 as built. They were taken from the 
 
 ## Planned work
 
-- FR-015: High-risk auto-disconnect.
+- FR-015: High-risk auto-disconnect. Implemented (PLAN-001).
 - FR-014: the `/twilio/status` callback reconciles call state. Implemented (PLAN-003).
+- NFR-003 items 6-7: Twilio REST failure handling and alert claim release. Implemented (PLAN-004, ADR-014); known gap: an Urgent SMS whose send failed is lost if the caller goes silent before another assessed turn.
 - NFR-004: shared Redis lifecycle, a TTL on call state, and bounded history.
 - NFR-005: a latency target.
 - NFR-006: logging and a health endpoint.

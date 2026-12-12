@@ -96,7 +96,7 @@ The `finally` block (after PLAN-001) runs on every exit (disconnect, error, sile
 3. If attached, `close_message(sid, relay_id=relay_id)` (a no-op if another relay now owns the call), then publish the closing snapshot if this relay owned it.
 4. Close the Redis client.
 
-**Former race (FIXED by PLAN-001).** Before PLAN-001, `close_message` ran before alerts were gathered, so an alert task that had not yet claimed found the call `MESSAGE_CLOSED` and the SMS was silently lost. Step 2 now precedes step 3; regression test `tests/test_disconnect.py::test_urgent_claim_survives_close_race`. Residual: a claim slower than 5 s, or a failed send, is still lost until ADR-014 (NFR-003 item 7).
+**Former race (FIXED by PLAN-001).** Before PLAN-001, `close_message` ran before alerts were gathered, so an alert task that had not yet claimed found the call `MESSAGE_CLOSED` and the SMS was silently lost. Step 2 now precedes step 3; regression test `tests/test_disconnect.py::test_urgent_claim_survives_close_race`. Residual: a claim slower than 5 s is still lost; a failed send releases the claim (`release_alert`, PLAN-004, NFR-003 item 7) so a later assessed turn re-sends.
 
 Exceptions map to closes: `WebSocketDisconnect` ignored, `RedisError` 1011, `ValueError`/`KeyError`/`TimeoutError` 1008 (`:246-251`).
 

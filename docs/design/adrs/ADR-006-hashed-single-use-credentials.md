@@ -27,4 +27,4 @@ We will store only SHA-256 digests of approval tokens, SMS codes and hangup toke
 
 ## Consequences
 - Positive: a Redis read does not reveal a usable credential; replay and expiry are handled by Redis TTL.
-- Negative: because the credential is consumed before the Twilio call, a Twilio failure leaves it spent with no compensation today (the caregiver must request a new one); ADR-014 (accepted, planned) documents and bounds this.
+- Negative: because the credential is consumed before the Twilio call, a Twilio failure leaves it spent with no compensation (the caregiver must request a new one); ADR-014 (implemented, PLAN-004) documents and bounds this.

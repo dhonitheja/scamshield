@@ -16,7 +16,7 @@ from redis.exceptions import RedisError
 from .classifier import classify_turn, verify
 from .events import publish_call
 from .personas import GREETING, ROSE_PROMPT, SCREENER_PROMPT
-from .twilio_webhooks import notify_risk, update_call
+from .twilio_webhooks import notify_risk, twilio_call, update_call
 from .security import redact, valid_ws_signature
 from .state_machine import CallState, CallStateMachine
 
@@ -34,7 +34,9 @@ def disconnect_delay() -> int:
 
 
 DISCONNECT_DELAY_SECONDS = disconnect_delay()
-ALERT_WAIT_SECONDS = 5  # ponytail: bounded until ADR-014 adds the Twilio SDK timeout; then a plain gather is fine
+# Hard bound on close latency: requests' timeout is per connect/read, not total.
+# TWILIO_TIMEOUT_SECONDS (4) only guarantees the abandoned send thread ends (ADR-014).
+ALERT_WAIT_SECONDS = 5
 REPROMPT = "Are you still there? Please tell me the reason for your call."
 FALLBACK = "Could you please repeat the reason for your call?"
 CLARIFY = "How does the resident know you, and how can your request be verified independently?"
@@ -111,8 +113,8 @@ class Conversation:
 async def deliver_alert(machine, sid, snapshot, signals):
     try:
         await notify_risk(machine, sid, snapshot, signals)
-    except Exception:
-        logging.getLogger(__name__).error("Caregiver SMS could not be delivered")
+    except Exception as exc:
+        logging.getLogger(__name__).error("event=alert_failed error_class=%s", type(exc).__name__)
 
 
 async def assess(machine, sid, turn_id, turns, alerts):
@@ -153,7 +155,7 @@ async def end_call(ws, machine, sid, relay_id, alerts, reply, *, reason) -> bool
         with suppress(Exception):
             await ws.send_json({"type": "end"})
         try:
-            await asyncio.to_thread(update_call, sid, status="completed")
+            await twilio_call(update_call, sid, status="completed", attempts=2)
         except Exception as exc:
             # Twilio errors can echo phone numbers: log the class only, never the message or SID.
             logging.getLogger(__name__).error(

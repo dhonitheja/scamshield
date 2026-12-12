@@ -5,12 +5,12 @@ type: "functional"
 priority: "P0"
 status: "accepted"
 implementation_status: "implemented"
-version: "1.0"
+version: "1.1"
 created: "2026-12-11"
 author: "orchestrator (scope added at Define sign-off)"
 reviewer: "requirement-reviewer-agent"
 source_files: ["backend/app/ws_relay.py (disconnect_delay, ALERT_WAIT_SECONDS, end_call, arming rule, finally)", "backend/app/state_machine.py (close_message)"]
-test_files: ["tests/test_disconnect.py", "tests/test_state_machine.py"]
+test_files: ["tests/test_disconnect.py", "tests/test_state_machine.py", "tests/test_twilio_failures.py"]
 depends_on: ["FR-003", "FR-005", "FR-006", "FR-008", "FR-010", "FR-011"]
 implements: ["US-020"]
 spec_refs: ["IDEA.md §4.3 (High band: disconnect / block senior connection permanently)"]
@@ -49,14 +49,14 @@ Only application code SHALL trigger the disconnect. It is driven by verified sta
 - AC-2: A stale or superseded relay (FR-006) cannot trigger the disconnect for a call it no longer owns.
 
 ### FR-015.3: Failure handling
-If the Twilio update fails, the call SHALL still be MESSAGE_CLOSED in state, the socket SHALL close, and the failure SHALL be logged without PII.
+If the Twilio update fails (`end_call` calls `update_call` through the `twilio_call` wrapper with 2 attempts, so a failed end gets one more try; `update_call` is called exactly once on success), the call SHALL still be MESSAGE_CLOSED in state, the socket SHALL close, and the failure SHALL be logged without PII.
 
 **Acceptance Criteria:**
-- AC-1: Given `update_call` raises, the state is still MESSAGE_CLOSED and the relay socket closes.
+- AC-1: Given `update_call` raises, it is attempted twice, the state is still MESSAGE_CLOSED and the relay socket closes (tests/test_twilio_failures.py::test_end_call_through_wrapper).
 
 ## Traceability
 | Sub-req | Test file | Source reference |
 |---------|-----------|-----------------|
 | FR-015.1 | tests/test_disconnect.py::test_contained_call_disconnects_after_delay (AC-1), ::test_urgent_claim_survives_close_race (AC-2), ::test_rose_started_before_delay_lets_rose_end_call (AC-3), ::test_reattach_to_contained_call_disconnects (AC-4), ::test_rose_off_rearms_disconnect (AC-5), ::test_disconnect_delay_env_bounds; tests/test_state_machine.py::test_close_message_unless_rose_guard | ws_relay.py `disconnect_delay`, arming rule (`disconnect_deadline`), `end_call`, `finally`; state_machine.py `close_message` |
 | FR-015.2 | tests/test_disconnect.py::test_hangup_words_below_70_do_not_disconnect (AC-1), ::test_stale_relay_cannot_disconnect (AC-2) | ws_relay.py `end_call`; state_machine.py `close_message(relay_id=...)` |
-| FR-015.3 | tests/test_disconnect.py::test_update_call_failure_still_closes_and_logs_without_pii | ws_relay.py `end_call` (try/finally) |
+| FR-015.3 | tests/test_disconnect.py::test_update_call_failure_still_closes_and_logs_without_pii; tests/test_twilio_failures.py::test_end_call_through_wrapper | ws_relay.py `end_call` (try/finally) |

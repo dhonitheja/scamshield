@@ -1,11 +1,13 @@
 import asyncio
 import hashlib
+import logging
 import os
 import re
 import secrets
 from xml.etree import ElementTree as ET
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from twilio.http.http_client import TwilioHttpClient
 from twilio.rest import Client
 
 from .config import relay_url
@@ -15,6 +17,14 @@ from .state_machine import CallStateMachine
 
 router = APIRouter(prefix="/twilio", dependencies=[Depends(require_twilio_form)])
 TERMINAL_STATUSES = frozenset({"completed", "failed", "busy", "no-answer", "canceled"})
+TWILIO_TIMEOUT_SECONDS = 4
+TWILIO_RETRY_BACKOFF_SECONDS = 0.5
+log = logging.getLogger(__name__)
+logging.getLogger("twilio.http_client").setLevel(logging.WARNING)  # SDK INFO logs URLs carrying Account/Call SIDs
+
+
+class TwilioCallError(Exception):
+    """Twilio REST call failed after all attempts; message carries no call data."""
 
 
 @router.post("/voice")
@@ -50,7 +60,8 @@ def phone(setting):
 
 
 def client():
-    return Client(os.environ["TWILIO_ACCOUNT_SID"], os.environ["TWILIO_AUTH_TOKEN"])
+    return Client(os.environ["TWILIO_ACCOUNT_SID"], os.environ["TWILIO_AUTH_TOKEN"],
+                  http_client=TwilioHttpClient(timeout=TWILIO_TIMEOUT_SECONDS))
 
 
 def send_sms(body):
@@ -60,6 +71,21 @@ def send_sms(body):
 
 def update_call(sid, **changes):
     client().calls(sid).update(**changes)
+
+
+async def twilio_call(fn, *args, attempts=1, **kw):
+    # ponytail: retries every error class; only idempotent ops get attempts > 1
+    for attempt in range(1, attempts + 1):
+        try:
+            return await asyncio.to_thread(fn, *args, **kw)
+        except Exception as exc:
+            # Twilio errors echo numbers and SIDs: class and HTTP status only.
+            log.error("event=twilio_error op=%s attempt=%d/%d error_class=%s http_status=%s",
+                      getattr(fn, "__name__", "twilio"), attempt, attempts,
+                      type(exc).__name__, getattr(exc, "status", None))
+        if attempt < attempts:
+            await asyncio.sleep(TWILIO_RETRY_BACKOFF_SECONDS)
+    raise TwilioCallError(getattr(fn, "__name__", "twilio"))
 
 
 def code_key(code):
@@ -78,25 +104,33 @@ async def notify_risk(machine, sid, snapshot, signals):
     if not await machine.claim_alert(sid, band):
         return
 
-    # Each delivered alert gets an independent expiring, call-bound command code.
-    while True:
-        code = secrets.token_hex(5).upper()
-        if await machine.redis.set(code_key(code), sid, nx=True, ex=machine.token_ttl):
-            break
-    body = f"{band}: risk {snapshot.current_risk}, peak {snapshot.peak_risk}."
-    if signals:
-        signal = signals[-1]
-        quote = " ".join(redact(signal.quote).split())[:120]
-        body += f' Evidence (turn {signal.turn_id}): "{quote}".'
-    body += f" Reply HANGUP {code}."
-    if band == "Review":
+    try:
+        # Each delivered alert gets an independent expiring, call-bound command code.
+        while True:
+            code = secrets.token_hex(5).upper()
+            if await machine.redis.set(code_key(code), sid, nx=True, ex=machine.token_ttl):
+                break
+        body = f"{band}: risk {snapshot.current_risk}, peak {snapshot.peak_risk}."
+        if signals:
+            signal = signals[-1]
+            quote = " ".join(redact(signal.quote).split())[:120]
+            body += f' Evidence (turn {signal.turn_id}): "{quote}".'
+        body += f" Reply HANGUP {code}."
+        if band == "Review":
+            try:
+                token = await machine.issue_approval(sid)
+            except ValueError:
+                pass  # A newer caller turn can make transfer ineligible during notification.
+            else:
+                body += f" To transfer reply APPROVE {code} {token}."
+        await twilio_call(send_sms, body)
+    except Exception:
+        # Pre-delivery failure (ends when send_sms returns): free the band so a later turn re-sends.
         try:
-            token = await machine.issue_approval(sid)
-        except ValueError:
-            pass  # A newer caller turn can make transfer ineligible during notification.
-        else:
-            body += f" To transfer reply APPROVE {code} {token}."
-    await asyncio.to_thread(send_sms, body)
+            await machine.release_alert(sid, band)
+        except Exception as exc:
+            log.error("event=alert_release_failed error_class=%s", type(exc).__name__)
+        raise
 
 
 async def transfer_call(machine, sid, token):
@@ -105,18 +139,24 @@ async def transfer_call(machine, sid, token):
         raise ValueError("Invalid approval")
     root = ET.Element("Response")
     ET.SubElement(root, "Dial").text = number
-    await asyncio.to_thread(update_call, sid, twiml=ET.tostring(root, encoding="unicode"))
+    # One attempt: a retry could dial twice. The credential stays consumed on failure (ADR-014).
+    await twilio_call(update_call, sid, twiml=ET.tostring(root, encoding="unicode"))
 
 
 async def hangup_call(machine, sid):
     await machine.close_message(sid)
-    await asyncio.to_thread(update_call, sid, status="completed")
+    await twilio_call(update_call, sid, status="completed", attempts=2)
 
 
 @router.post("/sms")
 async def sms(request: Request):
     fields = await request.form()
-    if fields.get("From") != phone("CAREGIVER_PHONE_NUMBER") or fields.get("To") != phone("TWILIO_PHONE_NUMBER"):
+    try:
+        trusted = (fields.get("From") == phone("CAREGIVER_PHONE_NUMBER")
+                   and fields.get("To") == phone("TWILIO_PHONE_NUMBER"))
+    except RuntimeError:
+        trusted = False  # Unconfigured channel cannot authenticate the sender: fail closed.
+    if not trusted:
         raise HTTPException(403, "Unrecognized caregiver channel")
     parts = str(fields.get("Body", "")).strip().split()
     command = parts[0].upper() if parts else ""
@@ -134,8 +174,10 @@ async def sms(request: Request):
                 await hangup_call(machine, sid)
             else:
                 await transfer_call(machine, sid, parts[2])
-    except (KeyError, ValueError):
-        pass  # Expired, stale or replayed command.
+    except (KeyError, ValueError, RuntimeError, TwilioCallError):
+        # Expired/stale/replayed command, missing SENIOR_PHONE_NUMBER, or Twilio failure
+        # (code/token already consumed): uniform empty TwiML.
+        pass
     finally:
         await machine.redis.aclose()
     return response

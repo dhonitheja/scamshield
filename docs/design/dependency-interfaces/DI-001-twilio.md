@@ -22,7 +22,7 @@ Telephony, speech relay and SMS. The Python package is used only for `RequestVal
 | Item | Where | Use |
 |---|---|---|
 | `twilio.request_validator.RequestValidator(token).validate(url, params, signature)` | `security.py:34-38` | HMAC-SHA1 check for form webhooks (`params` is the form) and the WS upgrade (`params={}`) |
-| `twilio.rest.Client(sid, token)` | `twilio_webhooks.py:38` | One new client per REST call, no timeout set |
+| `twilio.rest.Client(sid, token, http_client=TwilioHttpClient(timeout=4))` | `twilio_webhooks.py` `client()` | One new client per REST call, 4 s SDK timeout (PLAN-004); a shared client is ADR-016 |
 | `client.messages.create(from_, to, body)` | `:42-44` | Caregiver SMS (Messaging) |
 | `client.calls(sid).update(status="completed")` / `update(twiml=...)` | `:47-48`, `:94`, `:99`, `ws_relay.py:174` | Hangup and transfer (`<Dial>`) via REST |
 | TwiML `<Response><Connect><ConversationRelay url interruptible="speech"/></Connect></Response>` | `:18-23` | Voice webhook response, hand-built |
@@ -34,8 +34,8 @@ Telephony, speech relay and SMS. The Python package is used only for `RequestVal
 - REST: `calls(sid).update` takes `status` or `twiml`; errors raise `TwilioRestException`.
 - Env: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, `CAREGIVER_PHONE_NUMBER`, `SENIOR_PHONE_NUMBER`.
 
-## Planned handling (ADR-014, NFR-003)
-`Client(..., http_client=TwilioHttpClient(timeout=10))` because `asyncio.wait_for` cannot stop a worker thread; a single wrapper maps `TwilioRestException` and `RuntimeError`; logs carry class and HTTP status only. SMS command bodies use `HANGUP`/`APPROVE` only, never STOP/END/CANCEL (ADR-007).
+## Failure handling (ADR-014, NFR-003; implemented, PLAN-004)
+`Client(..., http_client=TwilioHttpClient(timeout=4))` because `asyncio.wait_for` cannot stop a worker thread (requests applies the timeout per connect and per read). The `twilio_call` wrapper catches every exception (`TwilioRestException`, requests timeouts and connection errors, config `RuntimeError`/`KeyError`) and raises `TwilioCallError`; logs carry class and HTTP status only, and the `twilio.http_client` logger is pinned to WARNING because its INFO line prints SIDs. SMS command bodies use `HANGUP`/`APPROVE` only, never STOP/END/CANCEL (ADR-007).
 
 ## Why This Dependency
 Twilio is the product's carrier and speech platform; ConversationRelay has no portable equivalent. The package surface in use is small. To replace the package alone: a ~20-line HMAC-SHA1 validator and `httpx` calls to the Calls and Messages REST endpoints. Replacing the platform would mean a new voice front end and WS protocol, and rewriting CS-005/CS-006.

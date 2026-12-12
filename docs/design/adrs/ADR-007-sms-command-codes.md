@@ -26,4 +26,4 @@ We will define exactly two inbound commands, `HANGUP <code>` and `APPROVE <code>
 
 ## Consequences
 - Positive: no carrier-keyword collisions; one alert per band under concurrency (FR-008).
-- Negative: the claim is consumed before delivery, so a send failure loses the alert for that band (existing documented behavior; ADR-014 proposes `release_alert`). Commands are strict, so a typo is a no-op.
+- Negative: the claim is consumed before delivery, so a send failure would lose the alert for that band; ADR-014 (implemented, PLAN-004) adds `release_alert` to compensate. Commands are strict, so a typo is a no-op.

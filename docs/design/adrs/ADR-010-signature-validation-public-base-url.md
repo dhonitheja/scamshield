@@ -27,4 +27,4 @@ We will validate HMAC over `PUBLIC_BASE_URL` (must be a public HTTPS origin) + p
 
 ## Consequences
 - Positive: spoofed or proxied requests cannot pass; works behind ngrok/TLS terminators.
-- Negative: `PUBLIC_BASE_URL` must be exactly what Twilio is configured with; a mismatch rejects all webhooks; missing env surfaces as a 500 in places where docs say 403.
+- Negative: `PUBLIC_BASE_URL` must be exactly what Twilio is configured with; a mismatch rejects all webhooks; missing `PUBLIC_BASE_URL` still surfaces as a 500 in places (the SMS channel's missing phone env returns 403 since PLAN-004).

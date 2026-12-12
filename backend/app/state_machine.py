@@ -235,6 +235,20 @@ class CallStateMachine:
 
         return await self._update(call_sid, claim)
 
+    async def release_alert(self, call_sid: str, band: str) -> None:
+        """Undo claim_alert after a send that failed before Twilio accepted it (ADR-014)."""
+        if band not in ("Review", "Urgent"):
+            raise ValueError("Unknown alert band")
+
+        def release(s, *_):
+            if s.state != CallState.MESSAGE_CLOSED:
+                if band == "Review":
+                    s.review_alert_claimed = False
+                else:
+                    s.urgent_alert_claimed = False
+
+        await self._update(call_sid, release)
+
     async def close_message(self, call_sid: str, *, relay_id: str | None = None,
                             unless_rose: bool = False, external: bool = False) -> CallSnapshot | None:
         """`external=True`: Twilio reported the call over; returns None if it was already closed."""

@@ -68,6 +68,8 @@ def call_errors():
         raise HTTPException(404, "Unknown call") from None
     except ValueError:
         raise HTTPException(409, "Action unavailable or credential expired") from None
+    except twilio_webhooks.TwilioCallError:
+        raise HTTPException(502, "Twilio call update failed") from None
 
 
 def hangup_key(sid, token):

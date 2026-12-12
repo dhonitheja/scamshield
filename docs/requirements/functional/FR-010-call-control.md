@@ -5,12 +5,12 @@ type: "functional"
 priority: "P0"
 status: "accepted"
 implementation_status: "implemented"
-version: "1.0"
+version: "1.1"
 created: "2026-12-11"
 author: "requirement-author-agent"
 reviewer: "requirement-reviewer-agent"
-source_files: ["backend/app/twilio_webhooks.py:38-48", "backend/app/twilio_webhooks.py:88-99"]
-test_files: ["tests/test_twilio_webhooks.py::test_approval_call_binding_single_use_and_fixed_destination", "tests/test_twilio_webhooks.py::test_authenticated_hangup_ignores_optouts_and_replay", "tests/test_dashboard_api.py::test_hangup_bound_and_single_use"]
+source_files: ["backend/app/twilio_webhooks.py:55-89", "backend/app/twilio_webhooks.py:136-149"]
+test_files: ["tests/test_twilio_webhooks.py::test_approval_call_binding_single_use_and_fixed_destination", "tests/test_twilio_webhooks.py::test_authenticated_hangup_ignores_optouts_and_replay", "tests/test_dashboard_api.py::test_hangup_bound_and_single_use", "tests/test_twilio_failures.py"]
 depends_on: ["FR-006", "FR-007"]
 implements: ["US-008", "US-009", "US-010", "US-013"]
 spec_refs: ["IDEA.md §4 (deterministic call control, LLM never chooses destinations)"]
@@ -50,18 +50,18 @@ Blocking Twilio REST calls SHALL run via `asyncio.to_thread`.
 - AC-1: `update_call`/`send_sms` are invoked through `to_thread`.
 
 ### FR-010.5: Twilio credentials
-The Twilio REST client SHALL be built from `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN`. Current behavior (known gap): `client()` raises `KeyError` when `TWILIO_ACCOUNT_SID` is unset (twilio_webhooks.py:39). The SMS handler swallows that `KeyError` (twilio_webhooks.py:123) after the approval has been consumed or the call closed, and the dashboard maps it to a misleading 404 "Unknown call" (dashboard_api.py:84-85).
+The Twilio REST client SHALL be built from `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN`. `client()` raises `KeyError` when `TWILIO_ACCOUNT_SID` is unset; the `twilio_call` wrapper converts any REST or config failure into `TwilioCallError` (ADR-014, PLAN-004), so the dashboard returns 502 (not a misleading 404) and `/twilio/sms` returns empty TwiML.
 
 **Acceptance Criteria:**
-- AC-1: With `TWILIO_ACCOUNT_SID` unset, `client()` raises `KeyError` and no call is updated (current behavior; untested). Desired: a distinct configuration error that is not swallowed or reported as 404 (planned).
+- AC-1: A Twilio REST failure (including timeout or unset `TWILIO_ACCOUNT_SID`) on dashboard transfer or hangup returns 502, never 404 or an unhandled 500 (tests/test_twilio_failures.py). The credential stays consumed; a failed hangup leaves the state closed; transfer is attempted once.
 
-Known gap: Twilio REST failures after approval commit propagate as 500 (see NFR-003).
+Known gap: a missing `SENIOR_PHONE_NUMBER` on the dashboard transfer still returns 500 (nothing consumed; deferred to the ADR-016 run). A failed transfer leaves the state `APPROVED_TRANSFER` with the token consumed.
 
 ## Traceability
 | Sub-req | Test file | Source reference |
 |---------|-----------|-----------------|
-| FR-010.1 | tests/test_twilio_webhooks.py::test_approval_call_binding_single_use_and_fixed_destination; tests/test_adversarial.py::test_claimed_family_caller_id_cannot_approve_either_call | twilio_webhooks.py:88-94 |
-| FR-010.2 | tests/test_twilio_webhooks.py::test_approval_call_binding_single_use_and_fixed_destination; tests/test_adversarial.py::test_claimed_family_caller_id_cannot_approve_either_call| twilio_webhooks.py:89-91 |
-| FR-010.3 | tests/test_twilio_webhooks.py::test_authenticated_hangup_ignores_optouts_and_replay | twilio_webhooks.py:97-99 |
-| FR-010.4 | none | twilio_webhooks.py:85,94,99 |
-| FR-010.5 | none (untested) | twilio_webhooks.py:38-39 |
+| FR-010.1 | tests/test_twilio_webhooks.py::test_approval_call_binding_single_use_and_fixed_destination; tests/test_adversarial.py::test_claimed_family_caller_id_cannot_approve_either_call | twilio_webhooks.py `transfer_call` |
+| FR-010.2 | tests/test_twilio_webhooks.py::test_approval_call_binding_single_use_and_fixed_destination; tests/test_adversarial.py::test_claimed_family_caller_id_cannot_approve_either_call| twilio_webhooks.py `transfer_call` |
+| FR-010.3 | tests/test_twilio_webhooks.py::test_authenticated_hangup_ignores_optouts_and_replay | twilio_webhooks.py `hangup_call` |
+| FR-010.4 | none | twilio_webhooks.py `twilio_call` |
+| FR-010.5 | tests/test_twilio_failures.py | twilio_webhooks.py `client`, `twilio_call` |
