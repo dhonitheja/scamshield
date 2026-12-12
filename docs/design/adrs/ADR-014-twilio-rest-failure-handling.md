@@ -1,0 +1,38 @@
+---
+id: "ADR-014"
+title: "Twilio REST failure handling and alert claim release"
+type: "adr"
+status: "accepted"
+version: "1.0"
+created: "2026-12-11"
+author: "adr-author-agent"
+supersedes: []
+superseded_by: ""
+satisfies_nfr: ["NFR-003"]
+evidence: "partial"
+---
+
+# ADR-014: Twilio REST failure handling and alert claim release
+
+## Status
+Accepted
+(new decision; accepted by the user at the Design sign-off, 2026-12-11)
+
+## Context
+Known failure paths (NFR-003): `transfer_call` consumes the token and sets APPROVED_TRANSFER before `update_call`; `hangup_call` closes state before `update_call`; a Twilio error becomes a 500 with no compensation. `/twilio/sms` catches only `KeyError`/`ValueError`, so `TwilioRestException` or `RuntimeError` from `phone()` yields 500 after the HANGUP code was GETDEL'd. `deliver_alert` swallows errors after the claim was consumed, losing the alert. A new REST client is built per call with no timeout, and `asyncio.wait_for` cannot stop a thread.
+
+## Decision
+We will add one wrapper around `update_call`/`send_sms` that builds the SDK client with its own timeout (the REST client must carry the timeout, since the thread cannot be cancelled). Then:
+- Terminal end/hangup: bounded retry (2 attempts); state is always closed (fail-closed).
+- Transfer: one attempt; failure maps to 502 on the API and empty TwiML on SMS; the credential is already consumed and this is documented.
+- Alerts: add `release_alert` so a pre-delivery send error releases the claim and a later turn can retry. We prefer a duplicate SMS to a lost Urgent SMS.
+
+## Alternatives considered
+- Retry transfer: risks a duplicate transfer to the senior; rejected.
+- Un-consume the credential on failure: reopens a replay window; rejected.
+- Keep claim-before-send as is: simplest but loses alerts; rejected.
+
+## Consequences
+- Behavior change: ARCHITECTURE.md currently says delivery failure can use the band's "one attempt". Under this ADR a failed pre-delivery send releases the claim, so the band may send more than once. FR-008 wording "one SMS per band" becomes "at most one successful SMS per band, possibly more attempts".
+- Positive: no lost Urgent alerts; no 500 after a consumed code; bounded blocking threads.
+- Negative: possible duplicate SMS; a failed transfer still burns the credential; adds NO `CallSnapshot` fields (`release_alert` reuses `review_alert_claimed`/`urgent_alert_claimed`) but changes `state_machine.py`, so ship it in the same change set as ADR-012(A) and ADR-016. FR-015 AC-1 "update_call exactly once" holds on the success path; a failed terminal end gets one more attempt.

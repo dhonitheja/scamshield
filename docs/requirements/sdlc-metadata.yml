@@ -1,0 +1,87 @@
+sdlc:
+  project: "Scam-shield"
+  version: "0.2.0"
+  mode: "existing" # greenfield | existing
+  methodology: "agentic-sdlc"
+  model_profile: "balanced" # quality | balanced | economy
+  phases:
+    prepare:
+      status: "completed"
+      evidence: "prepare-gate VERDICT: PASS 2026-12-11; CLAUDE.md"
+      agents:
+        explorer: { status: "completed" }
+        claude_md: { status: "completed" }
+    define:
+      status: "completed"
+      evidence: "requirement-reviewer VERDICT: PASS 2026-12-11 (attempt3 + delta); user sign-off 2026-12-11"
+      agents:
+        source_analyst: { status: "completed" }
+        test_analyst: { status: "completed" }
+        nfr_analyst: { status: "completed" }
+        fr_author: { status: "completed" }
+        nfr_author: { status: "completed" }
+        us_author: { status: "completed" }
+        requirement_reviewer: { status: "completed" }
+    design:
+      status: "completed"
+      evidence: "design-reviewer VERDICT: PASS 2026-12-11 (attempt 2, 9/9); user sign-off 2026-12-11 (ADR-012 option B 45s, ADR-015 bump v2, ADR-013/014/016/017/018 accepted)"
+      agents:
+        architecture_explorer: { status: "completed" }
+        decisions_explorer: { status: "completed" }
+        architecture_author: { status: "completed" }
+        component_spec_author: { status: "completed" }
+        adr_traceability_author: { status: "completed" }
+        design_reviewer: { status: "completed" }
+    develop:
+      status: "completed"
+      evidence: "code-reviewer VERDICT: PASS 2026-12-12 (PLAN-001 impl + new-reqs attempt 3); 73/73 tests"
+      agents:
+        architect_planner: { status: "completed" }
+        code_author: { status: "completed" }
+        test_author: { status: "completed" }
+        implementer: { status: "completed" }
+        architect_clarifier: { status: "completed" }
+        code_reviewer: { status: "completed" }
+        reqs_sync: { status: "completed" }
+      plans: ["PLAN-001"]
+    verify:
+      status: "pending"
+      agents:
+        coverage_analyst: { status: "pending" }
+        independent_code_reviewer: { status: "pending" }
+        static_dynamic_analyzer: { status: "pending" }
+        regression_tester: { status: "pending" }
+        validation_reviewer: { status: "pending" }
+    release:
+      status: "pending"
+      agents:
+        release_planner: { status: "pending" }
+        release_author: { status: "pending" }
+        release_reviewer: { status: "pending" }
+    operate:
+      status: "pending"
+      agents:
+        issue_triager: { status: "pending" }
+        dependency_monitor: { status: "pending" }
+        telemetry_monitor: { status: "pending" }
+        incident_responder: { status: "pending" }
+        feedback_loop: { status: "pending" }
+  requirement_counts:
+    functional: 15
+    nonfunctional: 8
+    user_stories: 20
+  runtime:
+    active_plan: "PLAN-001"
+    gate_log:
+      - "2026-12-11 prepare prepare-gate PASS -- CLAUDE.md has commands+architecture; Rose 600s cap verified state_machine.py:112"
+      - "2026-12-11 define requirement-reviewer FAIL -- 6/7 checks failed: inventory, anchors, US test traceability, FR->US xref, config ACs, NFR SHALL language"
+      - "2026-12-11 define requirement-reviewer FAIL -- attempt2: checks 4 (test pins), 6 (FR-010.5), 7 (SHALL wording) fail"
+      - "2026-12-11 define requirement-reviewer PASS -- attempt3: all 7 checks clean, 61 passed"
+      - "2026-12-11 define requirement-reviewer FAIL -- delta: FR-015.1 AC-3 / US-020 AC-3 precondition contradicts FR-011.1"
+      - "2026-12-11 define requirement-reviewer PASS -- delta attempt2 clean; 2 warnings folded into FR-015 AC-2/AC-5"
+      - "2026-12-11 design design-reviewer FAIL -- unless_rose guard blocks Rose-expiry end_call (rose_active stays true past deadline); FR-007/DI-001 matrix mismatch"
+      - "2026-12-11 design design-reviewer PASS -- attempt 2, 9/9; 3 CS-005 end_call warnings routed"
+      - "2026-12-12 develop code-reviewer PASS -- PLAN-001 approved 73/73; W-1 applied"
+      - "2026-12-12 develop code-reviewer FAIL -- new-reqs review: architecture-overview.md still calls ADR-012 undecided / threats open"
+      - "2026-12-12 develop code-reviewer FAIL -- new-reqs attempt2: data-flow/CS-004/CS-005 still call ADR-012 proposed/planned"
+      - "2026-12-12 develop code-reviewer PASS -- new-reqs review attempt 3 PASS, 73/73"

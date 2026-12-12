@@ -1,0 +1,65 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+ScamShield: Twilio ConversationRelay voice agent that screens inbound calls for a senior before any transfer is allowed. `IDEA.md` is the authoritative spec (rules, risk bands, milestones, target layout).
+
+## Commands
+
+Python 3.11+. A venv lives at `.venv` (Windows: `.venv\Scripts\python`).
+
+```sh
+python -m pip install -r requirements.txt
+python -m pytest -q                                   # full suite (no network, no real Redis)
+python -m pytest tests/test_state_machine.py -q       # one file
+python -m pytest tests/test_ws_relay.py -k interrupt  # one test by name
+python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+cd dashboard; npm install; npm run dev    # also: npm run build / npm start (port 3000)
+```
+
+Env vars: `PUBLIC_BASE_URL` (public HTTPS origin, no path), `TWILIO_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, optional `ANTHROPIC_CLASSIFIER_MODEL` (falls back to `ANTHROPIC_MODEL`), `REDIS_URL` (default `redis://localhost:6379/0`).
+
+Milestone 3 vars: `TWILIO_ACCOUNT_SID`, `TWILIO_PHONE_NUMBER`, `CAREGIVER_PHONE_NUMBER` (only accepted inbound SMS sender; unset = alerts skipped), `SENIOR_PHONE_NUMBER` (transfer `<Dial>` target), `DASHBOARD_TOKEN` (bearer for `/api/*`; unset = 401, fail-closed), `ROSE_DURATION_SECONDS` (default 120), `DISCONNECT_DELAY_SECONDS` (default 45, valid 5-300; invalid value fails at import). Dashboard side: `BACKEND_ORIGIN` (`next.config.mjs` rewrites `/api/*` to it, default `http://127.0.0.1:8000`).
+
+No linter/formatter is configured, and the dashboard (Next.js 16, plain JS) has no lint or tests.
+
+## Architecture
+
+Call flow: Twilio `POST /twilio/voice` → TwiML `<Connect><ConversationRelay url=wss://…/ws/relay>` → Twilio opens the signed WebSocket → `ws_relay.relay` runs the per-call loop.
+
+- `config.py`: `public_origin()` / `relay_url()` derive every URL from `PUBLIC_BASE_URL`. Forwarded host headers are deliberately ignored; signature validation and TwiML both use this origin.
+- `security.py`: Twilio signature checks for form webhooks (`require_twilio_form`, a router dependency) and the WS upgrade (tries wss/https with and without a trailing slash). `redact()` masks digit runs (SSN, cards, 4–8 digit OTPs), phone formats and emails before caller text enters LLM history.
+- `ws_relay.py`: one `Conversation` per socket. For each final `prompt`, it calls `machine.begin_turn`, starts `assess()` (classifier + `apply_classification`) as a task, and starts `screened_answer`, which **awaits the assessment before speaking**. The verified state picks the reply: CONTAINMENT → fixed `CONTAIN` line, REVIEW → fixed `CLARIFY` line, SCREENING → streamed screener LLM reply, failed assessment → `FALLBACK`. `interrupt` cancels the reply and trims history to the spoken prefix. A single reader task and at most one reply task exist per socket. Silence handling: one reprompt, then `{"type":"end"}`. High-risk disconnect (FR-015): the 0.25 s control poll arms a relay-local `disconnect_deadline` while the persisted state is CONTAINMENT and Rose is off; `end_call(..., reason=)` is the single hangup path for disconnect and Rose expiry (waits ≤5 s for alerts, `close_message(unless_rose=...)`, end frame, `update_call`). Relay `finally` awaits alerts before closing so an Urgent claim isn't lost.
+- `classifier.py`: the LLM only extracts `{category, turn_id, quote}` signals via `messages.parse` with a strict Pydantic schema. `verify()` drops any quote that isn't a normalized substring of the cited caller turn, and rejects results whose turn or `POLICY_VERSION` doesn't match. Weights and `risk_score` (dedup by category, capped at 100) are code, not model output.
+- `state_machine.py`: Redis-backed `CallStateMachine`. Every transition runs through `_update` (WATCH/MULTI optimistic transaction on a state key and an approval-token key, hashed call SID as the hash tag). Main invariants:
+  - `turn_id` / `assessed_turn` reject stale or out-of-order classifier results. A reconnect (`attach` with a new `relay_id`) bumps `turn_id` to supersede in-flight work.
+  - `peak_risk >= 70` → CONTAINMENT permanently; approval can't be issued or redeemed.
+  - Approval tokens are single-use, stored only as a SHA-256 digest with a Redis TTL (1–300 s), and only redeemable when `authenticated=True`. Caller ID never confers authority.
+  - `claim_alert` allows at most one `Review` and one `Urgent` SMS per call.
+- `personas.py`: greeting, screener system prompt and `ROSE_PROMPT`. The screener has no transfer or hangup power, and that is by design.
+- Rose mode: `state_machine.set_rose` persists an enabled flag and deadline (capped at 10 min). The `ws_relay` loop enforces the deadline against the persisted state, and replies use `ROSE_PROMPT` while `rose_active`.
+- `twilio_webhooks.py` SMS/transfer flow: `notify_risk` → `claim_alert` rate limit → SMS to `CAREGIVER_PHONE_NUMBER`. Codes are call-bound with a TTL under `scamshield:sms:` and `scamshield:hangup:`. Inbound `/twilio/sms` accepts only `HANGUP <code>` and `APPROVE <code> <token>`. Transfers are a Twilio REST call update with `<Dial>` to `SENIOR_PHONE_NUMBER`. Blocking Twilio client calls run via `asyncio.to_thread`.
+- `dashboard_api.py`: router-level `require_dashboard` (bearer `DASHBOARD_TOKEN`). `publish_call` redacts, then `XADD`s to Redis stream `scamshield:dashboard:events` (capped 2000). The SSE endpoint resumes via `Last-Event-ID` and sends a 15 s heartbeat. It also has transfer/hangup/rose control POSTs under `/api/calls/{sid}/`.
+- `dashboard/`: `app/page.js` reads SSE with `fetch` streaming and an `Authorization: Bearer` header, because `EventSource` can't send headers.
+
+## Non-negotiable rules (from IDEA.md §4)
+
+- LLMs never transfer, hang up, or choose destinations. All call control lives in deterministic code and the state machine.
+- Every transfer needs an authenticated, single-use, short-lived caregiver token bound to the `callSid`, even for allowlisted numbers.
+- SMS termination keyword is `HANGUP <call-code>`. Never use `END`/`STOP`/`CANCEL`, because those are carrier opt-out words.
+- Recording stays off by default. Redact PII/OTPs before storage, logs, SMS, or SSE.
+- Grandma Rose containment: 2 min by default, 10 min hard max, enforced in code.
+
+## Status vs spec
+
+Built: webhooks, relay, classifier, state machine, redaction, `dashboard_api.py`, the `dashboard/` app, SMS alerts and inbound commands, transfers, and Rose mode. Still open: `/twilio/status` is a 204 no-op; adversarial gaps remain (real-LLM injection path, expired or other-call HANGUP codes, Rose cutoff while idle, Urgent SMS redaction); `main.py` has no Redis lifespan, so `CallStateMachine.from_env()` creates a new client per request.
+
+## Tests
+
+Files: `test_disconnect`, `test_classifier`, `test_state_machine`, `test_ws_relay`, `test_twilio_webhooks`, `test_dashboard_api`, `test_rose_mode`, `test_adversarial`. The full suite is currently 73 passing (`test_disconnect` covers FR-015 auto-disconnect). Requirements (FR/NFR/US, traceability matrix) live in `docs/requirements/`.
+
+The tests use `fakeredis.aioredis.FakeRedis`, `asyncio.run` inside sync tests (pytest-asyncio isn't used), and `fastapi.testclient.TestClient`. Relay tests monkeypatch `CallStateMachine.from_env`, `ws_relay.classify_turn`, and `ws_relay.stream_reply`, and sign requests with `RequestValidator(TOKEN).compute_signature`. Follow that pattern rather than hitting Anthropic, Twilio, or Redis.
+
+## Multi-agent tooling (not part of the app)
+
+`parallel_team.py` runs Gemini CLI, Claude Code and Codex in parallel git worktrees (`../wt-<agent>`, branches `team/<agent>`), merges them into the current branch, and gates on `pytest` (a failure resets hard to the baseline). `team_mcp.py` is the coordinator MCP server (`127.0.0.1:8765/mcp`, SQLite `team_state.db`) wired in `.mcp.json`. Inside a team worktree, do not push, merge, or switch branches. `build_spec.py` generates the `.docx` spec.

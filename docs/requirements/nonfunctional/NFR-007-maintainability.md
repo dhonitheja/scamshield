@@ -1,0 +1,29 @@
+---
+id: "NFR-007"
+title: "Maintainability: tests, current docs, lint and CI"
+type: "nonfunctional"
+category: "quality"
+focus_track: "quality"
+priority: "P1"
+status: "accepted"
+implementation_status: "partial"
+version: "1.1"
+created: "2026-12-11"
+author: "requirement-author-agent"
+reviewer: "requirement-reviewer-agent"
+source_files: ["backend/app", "docs/ARCHITECTURE.md", "docs/API.md", "requirements.txt"]
+test_files: ["tests/test_adversarial.py", "tests/test_classifier.py", "tests/test_dashboard_api.py", "tests/test_rose_mode.py", "tests/test_state_machine.py", "tests/test_twilio_webhooks.py", "tests/test_ws_relay.py"]
+verification_method: "test"
+---
+
+# NFR-007: Maintainability (ISO/IEC 25010)
+
+## Requirements (implemented)
+1. The test suite SHALL pass in full: 73 passing tests across 8 files in `tests/` (count supplied by the coordinator).
+2. The adversarial suite (`tests/test_adversarial.py`) SHALL cover: untrusted speech and mocked model output, caller-ID spoofing, late/fabricated evidence, SMS bursts and reserved commands (STOP/END/CANCEL, lowercase and bare HANGUP), Rose toggle at the last second and ROSE_DURATION_SECONDS above 600, and redaction through relay history, Redis keys and replay. Dashboard transfer happy path is covered.
+3. Dependency ranges SHALL be declared in `requirements.txt`.
+4. `docs/API.md` (104 lines) and `docs/ARCHITECTURE.md` (82 lines) no longer contain Milestone-1 wording (checked by grep); line-by-line accuracy against the code SHOULD be confirmed in Design phase.
+
+## Requirements (planned)
+5. The repo SHALL have a linter, type checker and CI workflow, plus `pyproject.toml` and `.env.example`; none exist today. Tool choice and coverage threshold: target TBD (open decision).
+6. Adversarial tests SHALL be added for: the real LLM path with prompt injection (`stream_reply` is always mocked); HANGUP with expired and other-call codes; Rose cutoff while the call is idle; Urgent SMS redaction.

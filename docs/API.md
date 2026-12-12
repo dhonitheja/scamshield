@@ -49,6 +49,7 @@ The server sends incremental replies as text messages, preserving spaces between
 | No caller speech for 15 seconds with no reply generating, or a blank final prompt | Server asks once if the caller is still there. |
 | Second consecutive idle interval or blank final prompt | Server sends `{"type":"end"}` and closes normally. Caller speech resets the silence count. |
 | Anthropic generation exceeds 12 seconds or the provider fails | Server finishes the talk cycle with a request to repeat the reason for the call. The caller can respond on the same socket. |
+| Call in containment (peak risk at least 70) with Grandma Rose off for `DISCONNECT_DELAY_SECONDS` (default 45) | Server sends `{"type":"end"}`, requests Twilio call completion and closes. Enabling Rose cancels the timer; disabling Rose re-arms it. |
 | Peer disconnects | Server cancels pending assessment and generation. The owning relay closes its Redis call state and publishes the closing snapshot. |
 
 ## Caregiver SMS

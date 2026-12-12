@@ -1,0 +1,36 @@
+---
+id: "US-019"
+title: "Operate a bounded, observable service"
+type: "user-story"
+priority: "P2"
+status: "accepted"
+implementation_status: "planned"
+version: "1.0"
+created: "2026-12-11"
+author: "requirement-author-agent"
+reviewer: "requirement-reviewer-agent"
+persona: "operator/deployer"
+implements_fr: ["FR-006"]
+implements_nfr: ["NFR-004", "NFR-006", "NFR-007", "NFR-008"]
+test_files: []
+epic: "operations"
+---
+
+# US-019: Operate a bounded, observable service
+
+## Story
+As an **operator/deployer**, I want **shared Redis lifecycle, TTLs on call state, bounded history and a health endpoint, plus CI, lint and current docs**, so that **I can run and diagnose the service in production without leaks**.
+
+## Acceptance Criteria
+- [ ] AC-1: Given the app starts and stops, when lifespan events run, then a single Redis pool is created and closed.
+- [ ] AC-2: Given a call ends, when its state key ages, then a TTL expires it; caller_turns and history are bounded and WatchError retries are capped.
+- [ ] AC-3: Given a monitor probes the service, when GET a health endpoint, then status is returned and structured logs omit PII.
+- [ ] AC-4: Given a change is pushed, when CI runs, then lint and the full pytest suite incl. adversarial tests run on Python 3.11+ with Redis >= 6.2.
+
+## Test Coverage
+| Criterion | Test file | Description |
+|-----------|-----------|-------------|
+| AC-1 | none | Given the app starts and stops, when lifespan events run, then a single Redis pool is created and closed. |
+| AC-2 | none | Given a call ends, when its state key ages, then a TTL expires it; caller_turns and history are bounded and WatchError retries are capped. |
+| AC-3 | none | Given a monitor probes the service, when GET a health endpoint, then status is returned and structured logs omit PII. |
+| AC-4 | none | Given a change is pushed, when CI runs, then lint and the full pytest suite incl. adversarial tests run on Python 3.11+ with Redis >= 6.2. |

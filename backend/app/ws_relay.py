@@ -24,6 +24,17 @@ router = APIRouter()
 SILENCE_SECONDS = 15
 RESPONSE_SECONDS = 12
 CONTROL_POLL_SECONDS = 0.25
+
+
+def disconnect_delay() -> int:
+    value = int(os.getenv("DISCONNECT_DELAY_SECONDS", "45"))
+    if not 5 <= value <= 300:
+        raise ValueError("DISCONNECT_DELAY_SECONDS must be 5-300")
+    return value
+
+
+DISCONNECT_DELAY_SECONDS = disconnect_delay()
+ALERT_WAIT_SECONDS = 5  # ponytail: bounded until ADR-014 adds the Twilio SDK timeout; then a plain gather is fine
 REPROMPT = "Are you still there? Please tell me the reason for your call."
 FALLBACK = "Could you please repeat the reason for your call?"
 CLARIFY = "How does the resident know you, and how can your request be verified independently?"
@@ -128,6 +139,31 @@ async def cancel(task: asyncio.Task | None) -> None:
             await task
 
 
+async def end_call(ws, machine, sid, relay_id, alerts, reply, *, reason) -> bool:
+    # asyncio.wait never cancels: an in-flight SMS whose claim is spent must still go out.
+    if alerts:
+        await asyncio.wait(alerts, timeout=ALERT_WAIT_SECONDS)
+    closed = await machine.close_message(sid, relay_id=relay_id, unless_rose=(reason == "disconnect"))
+    if closed.state != CallState.MESSAGE_CLOSED or closed.relay_id != relay_id:
+        return False
+    try:
+        # A reply that already died (e.g. WebSocketDisconnect) must not skip update_call.
+        with suppress(Exception):
+            await cancel(reply)
+        with suppress(Exception):
+            await ws.send_json({"type": "end"})
+        try:
+            await asyncio.to_thread(update_call, sid, status="completed")
+        except Exception as exc:
+            # Twilio errors can echo phone numbers: log the class only, never the message or SID.
+            logging.getLogger(__name__).error(
+                "event=end_call_failed reason=%s error_class=%s", reason, type(exc).__name__)
+    finally:
+        with suppress(RuntimeError):
+            await ws.close()
+    return True
+
+
 @router.websocket("/ws/relay")
 async def relay(ws: WebSocket) -> None:
     if not valid_ws_signature(ws):
@@ -141,6 +177,7 @@ async def relay(ws: WebSocket) -> None:
     relay_id = uuid4().hex
     caller_turns = {}
     alerts = set()
+    disconnect_deadline = None
     try:
         setup = await asyncio.wait_for(ws.receive_json(), SILENCE_SECONDS)
         if not isinstance(setup, dict) or setup.get("type") != "setup" or not setup.get("callSid"):
@@ -165,25 +202,29 @@ async def relay(ws: WebSocket) -> None:
                     await ws.close()
                     return
                 if snapshot.rose_active and time.time() >= snapshot.rose_deadline:
-                    closed = await machine.close_message(sid, relay_id=relay_id)
-                    if closed.relay_id == relay_id:
-                        await cancel(reply)
-                        try:
-                            await ws.send_json({"type": "end"})
-                        finally:
-                            await asyncio.to_thread(update_call, sid, status="completed")
-                    await ws.close()
-                    return
+                    if await end_call(ws, machine, sid, relay_id, alerts, reply, reason="rose_expired"):
+                        return
                 if prior_rose and not snapshot.rose_active:
                     await cancel(reply)
                     reply = None
+                # Armed from persisted state only, never from caller text or model output.
+                if snapshot.state != CallState.CONTAINMENT or snapshot.rose_active:
+                    disconnect_deadline = None  # Rose's own deadline governs
+                elif disconnect_deadline is None:
+                    disconnect_deadline = loop.time() + DISCONNECT_DELAY_SECONDS
                 control_at = loop.time() + CONTROL_POLL_SECONDS
+            if disconnect_deadline is not None and loop.time() >= disconnect_deadline:
+                if await end_call(ws, machine, sid, relay_id, alerts, reply, reason="disconnect"):
+                    return
+                disconnect_deadline = None  # Rose won the race or relay superseded; next poll decides
             if reader is None:
                 reader = asyncio.create_task(ws.receive_json())
             pending = {reader, reply} if reply else {reader}
             wake = control_at if reply else min(control_at, deadline)
             if snapshot.rose_active:
                 wake = min(wake, loop.time() + max(0, snapshot.rose_deadline - time.time()))
+            if disconnect_deadline is not None:
+                wake = min(wake, disconnect_deadline)
             done, _ = await asyncio.wait(
                 pending, timeout=max(0, wake - loop.time()),
                 return_when=asyncio.FIRST_COMPLETED,
@@ -258,11 +299,12 @@ async def relay(ws: WebSocket) -> None:
         await cancel(assessment)
         if machine is not None:
             try:
+                # Alerts first: a pending Urgent claim must see a live call, not MESSAGE_CLOSED.
+                if alerts:
+                    await asyncio.wait(alerts, timeout=ALERT_WAIT_SECONDS)
                 if attached:
                     closed = await machine.close_message(sid, relay_id=relay_id)
                     if closed.relay_id == relay_id:
                         await publish_call(machine, sid, closed)
             finally:
-                if alerts:
-                    await asyncio.gather(*alerts, return_exceptions=True)
                 await machine.redis.aclose()

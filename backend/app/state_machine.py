@@ -235,9 +235,13 @@ class CallStateMachine:
 
         return await self._update(call_sid, claim)
 
-    async def close_message(self, call_sid: str, *, relay_id: str | None = None) -> CallSnapshot:
+    async def close_message(self, call_sid: str, *, relay_id: str | None = None,
+                            unless_rose: bool = False) -> CallSnapshot:
         def close(s, digest, pipe, key):
             if relay_id is not None and s.relay_id != relay_id:
+                return s
+            # Checked inside the transaction so a caregiver turning Rose on wins the race.
+            if unless_rose and s.rose_active and time.time() < s.rose_deadline:
                 return s
             pipe.delete(key)
             s.state = CallState.MESSAGE_CLOSED

@@ -1,0 +1,195 @@
+---
+id: "ARCH-001"
+title: "Architecture Overview"
+type: "architecture"
+status: "approved"
+version: "1.0"
+created: "2026-12-11"
+author: "architecture-author-agent"
+references_adrs: ["ADR-001", "ADR-002", "ADR-003", "ADR-004", "ADR-005", "ADR-006", "ADR-007", "ADR-008", "ADR-009", "ADR-010", "ADR-011", "ADR-012", "ADR-013", "ADR-014", "ADR-015", "ADR-016", "ADR-017", "ADR-018"]
+---
+
+# Architecture Overview (ScamShield 0.2.0)
+
+This document describes the design structure of the backend (`backend/app/`, 971 lines per `wc -l`, 9 modules plus an empty-ish `__init__.py`) and the Next.js dashboard. For product behavior, the demo runbook and wire formats, see [../ARCHITECTURE.md](../ARCHITECTURE.md) and [../API.md](../API.md). Call sequencing is in [data-flow.md](data-flow.md) (ARCH-002).
+
+Status legend: **BUILT** = in the code today; **PLANNED** = specified by a requirement or an accepted ADR, not in the code. All line anchors were checked against the code on 2026-12-11.
+
+| Item | Status |
+|------|--------|
+| Webhooks, relay, classifier, state machine, SMS, transfer, Rose, dashboard API/UI | BUILT (ADR-001..011, retroactive) |
+| FR-014 status callback reconciliation (`twilio_webhooks.py:26-28` is a 204 no-op) | PLANNED (ADR-013) |
+| FR-015 automatic high-risk disconnect | BUILT (ADR-012 Option B, PLAN-001) |
+| NFR-002 item 6 classifier receives redacted turns | PLANNED (ADR-015); today `ws_relay.py:227` stores the raw prompt |
+| NFR-003 items 6-7 Twilio REST failure handling, alert loss | PLANNED (ADR-014) |
+| NFR-004 items 4-8 shared Redis client, state TTL, history/prompt bounds, WATCH retry limit | PLANNED (ADR-016) |
+| NFR-006 items 1-2 health endpoint, structured logs | PLANNED (ADR-017); item 3 metrics deferred, not covered by ADR-017 |
+| NFR-007 items 5-6 lint, types, CI, extra adversarial tests | PLANNED (ADR-018) |
+
+## 1. Component Diagram
+
+```
+                    PSTN caller
+                        |
+                        v
+                 +-------------+   signed HTTP form      +-------------------+
+                 |   Twilio    |------------------------>| main.py (FastAPI) |
+                 | Voice/SMS/  |   signed WS upgrade     |  3 routers        |
+                 | ConvRelay   |<----------------------->|                   |
+                 +-------------+                         +---------+---------+
+                    ^   ^  (REST: calls().update,                  |
+                    |   |   messages.create via to_thread)         |
+   caregiver SMS ---+   +--------------------+                     |
+                                              |   +----------------+-----------------+
+                                              |   |                |                 |
+                                   +----------+---+--+   +---------v------+  +-------v-------+
+                                   | twilio_webhooks |   |  ws_relay.py   |  | dashboard_api |
+                                   | /twilio/*       |   |  /ws/relay     |  | /api/*        |
+                                   +--+----+----+----+   +-+--+--+--+--+--+  +--+----+---+---+
+                                      |    |    |          |  |  |  |  |       |    |   |
+                  config.py <---------+    |    |  +-------+  |  |  |  +-----+ |    |   |
+                  (public_origin,          |    |  |  +-------+  |  |        |  |    |   |
+                   relay_url)              |    |  |  |  +-------+  |        |  |    |   |
+                                           v    v  v  v  v          v        v  v    v   v
+                                       security.py  classifier.py  personas.py  state_machine.py
+                                       (signatures, (LLM extract,   (prompts,    (Redis WATCH/MULTI,
+                                        redact,      verify, risk)   greeting)    CallSnapshot)
+                                        bearer)           ^                            |
+                                                          +----------------------------+
+                                                          (state_machine imports classifier)
+
+ External dependencies
+   Anthropic API   <-- classifier.classify_turn (messages.parse, 8 s, max_retries=0)
+                   <-- ws_relay.stream_reply   (messages.stream, max_tokens=120, max_retries=0)
+   Twilio REST     <-- twilio_webhooks.send_sms / update_call (twilio.rest.Client)
+   Redis           <-- state_machine (state, approval), twilio_webhooks (sms code keys),
+                       dashboard_api (hangup keys, stream scamshield:dashboard:events)
+   Browser (Next.js dashboard/) --> /api/* via next.config.mjs rewrite (BACKEND_ORIGIN)
+```
+
+Import edges, verified from the `import` statements:
+
+| Module | Imports (internal) |
+|--------|--------------------|
+| `main` | `dashboard_api`, `twilio_webhooks`, `ws_relay` (`main.py:3`) |
+| `ws_relay` | `classifier`, `dashboard_api.publish_call`, `personas`, `twilio_webhooks.{notify_risk, update_call}`, `security`, `state_machine` (`ws_relay.py:16-21`) |
+| `dashboard_api` | `twilio_webhooks`, `security`, `state_machine` (`dashboard_api.py:13-15`) |
+| `twilio_webhooks` | `config`, `security`, `state_machine` (`twilio_webhooks.py:11-13`) |
+| `security` | `config` (`security.py:10`) |
+| `state_machine` | `classifier` (`state_machine.py:14`) |
+| `classifier`, `config`, `personas` | none (leaves) |
+
+Constraint: `twilio_webhooks` cannot import `dashboard_api` (a cycle, because `dashboard_api` imports `twilio_webhooks`). FR-014 needs to publish dashboard events from the status callback, so ADR-013 moves `publish_call` and `STREAM` to a neutral module (`events.py`, PLANNED) and keeps re-exports, because tests reference `dashboard_api.STREAM` and `dashboard_api.stream_events`.
+
+## 2. Layer Architecture
+
+Dependencies point strictly downward; there are no cycles today.
+
+| Layer | Modules | Responsibility |
+|-------|---------|----------------|
+| L4 Assembly | `main.py` | Mounts routers. No lifespan, no health endpoint (NFR-004 item 4, NFR-006: PLANNED). |
+| L3 Transport / session | `ws_relay.py` (relay loop, `Conversation`), `dashboard_api.py` (REST, SSE), `twilio_webhooks.py` (voice, status, SMS, transfer, hangup, alerts) | Protocol handling, concurrency, outbound Twilio and Anthropic calls. |
+| L2 Domain | `state_machine.py` (`CallStateMachine`, `CallSnapshot`, `CallState`) | All routing authority: turn ordering, bands, approval, alerts, Rose, closure (ADR-001, ADR-002). |
+| L1 Policy / extraction | `classifier.py` (categories, weights, verify, `risk_score`), `personas.py` | Evidence extraction and fixed text. Weights are code (ADR-004, ADR-005). |
+| L0 Utilities | `config.py`, `security.py` | Origin derivation, signature checks, bearer check, redaction (ADR-010, ADR-011). |
+| Presentation | `dashboard/` (Next.js, `app/page.js`) | Reads SSE via `fetch` + Bearer; calls `/api/*` controls (ADR-009). |
+
+Layer exceptions to note: `ws_relay` (L3) reaches into `dashboard_api` and `twilio_webhooks` (both L3) for `publish_call`, `notify_risk` and `update_call`. This sibling coupling is what forces ADR-013's `events.py` extraction. `security` (L0) is a layer-clean utility used by L3 only.
+
+## 3. Caching / State Architecture
+
+There is no cache and no memoization. All shared state lives in Redis; per-connection state lives in the relay coroutine.
+
+**Redis schema** (all keys built in code):
+
+| Key | Value | TTL | Written at |
+|-----|-------|-----|------------|
+| `scamshield:{sha256(sid)}:state` | `CallSnapshot` JSON | none today (NFR-004 item 5 PLANNED, ADR-016) | `state_machine.py:68,84` |
+| `scamshield:{sha256(sid)}:approval` | SHA-256 digest of approval token | `token_ttl`, 1-300 s, default 120 | `state_machine.py:69,195` |
+| `scamshield:sms:<sha256(code)>` | call SID | `token_ttl` | `twilio_webhooks.py:51-52,70` |
+| `scamshield:hangup:<sha256(sid\0token)>` | `"1"` | `token_ttl` | `dashboard_api.py:90-92,105` |
+| `scamshield:dashboard:events` (stream) | JSON event (redacted) | `maxlen=2000` approximate, shared by all calls | `dashboard_api.py:18,42` |
+
+`CallSnapshot` fields (`state_machine.py:27-38`): `state`, `current_risk`, `peak_risk`, `turn_id`, `assessed_turn`, `review_alert_claimed`, `urgent_alert_claimed`, `evidence` (category to latest cited turn), `relay_id`, `rose_started_at`, `rose_deadline`. `CallSnapshot(**json.loads(raw))` (`state_machine.py:77`) means a new field needs a default and an unknown field crashes an older reader, which matters for rolling deploys (ADR-012 Option A and ADR-016 may touch this schema; ADR-014 does not, because `release_alert` reuses the `*_alert_claimed` fields. All three belong to the same `state_machine.py` change set).
+
+**Transaction model** (`_update`, `state_machine.py:63-88`, ADR-002):
+
+1. Key tag is `sha256(call_sid)`, so the state and approval keys share a Redis Cluster hash tag.
+2. Loop: `WATCH state, approval` then `MGET`; unknown SID raises `KeyError` unless `create=True`.
+3. Decode snapshot; if state is `AWAITING_APPROVAL` but the approval key has expired, fall back to `risk_state()` (`:80-81`).
+4. `MULTI`, run the pure transition (it may queue `DELETE`/`SET` on the approval key), then an unconditional `SET` of the snapshot, then `EXEC`.
+5. `WatchError` retries. The loop is unbounded (NFR-004 item 8 PLANNED: bounded and jittered, ADR-016).
+
+Properties that follow: every public method is one atomic read-modify-write; stale classifier results are dropped inside the transaction (`_apply`, `:170-185`, via `turn_id != s.turn_id or turn_id <= s.assessed_turn`); `snapshot()` is also a write transaction (`:94-95`), so the relay's 0.25 s control poll costs about 4 writes per second per call and contends on WATCH (ADR-016 considers a read-only path).
+
+**In-process state** (per WebSocket, `ws_relay.py:137-143`): `Conversation.history` (redacted, includes the in-flight playback entry), `caller_turns` (raw prompts today, unbounded: NFR-004 item 6, NFR-002 item 6 PLANNED), `alerts` set of fire-and-forget tasks, `relay_id` (uuid4). One `CallStateMachine` and one Redis client per socket (`CallStateMachine.from_env()`, `:150`), and one per HTTP request in `dashboard_api.get_machine` and `twilio_webhooks.sms` (`:114`). A shared client with lifespan is PLANNED (NFR-004 item 4, ADR-016).
+
+## 4. Concurrency Model
+
+Single event loop (uvicorn/FastAPI), no threads except `asyncio.to_thread` for blocking Twilio SDK calls (`twilio_webhooks.py:85,94,99`; `ws_relay.py:174`). Per WebSocket, at most:
+
+- one **reader** task (`ws.receive_json`, `ws_relay.py:181-182`);
+- one **reply** task (`Conversation.screened_answer`, `:234`);
+- one **assessment** task (`assess`, `:230`), shielded inside the reply via `asyncio.shield(assessment)` (`:87`) so barge-in cancels playback but not verification;
+- zero or more **alert** tasks (`deliver_alert`, `:115`), tracked in the `alerts` set and not cancelled.
+
+The main loop multiplexes with `asyncio.wait(..., FIRST_COMPLETED)` and a computed wake time: the earliest of the 0.25 s control poll, the silence deadline (15 s, only while no reply is running) and the Rose deadline (`:183-190`). A new final prompt cancels the running reply and the previous assessment before starting new ones (`:224-226`). Ordering across relays is not by locks but by `turn_id`/`relay_id` checks inside the Redis transaction (ADR-002, ADR-003).
+
+Timeouts: reply 12 s (`RESPONSE_SECONDS`, `:25,72`), assessment 12 s (`:109`) wrapping a classifier call bounded at 8 s (`classifier.py:79`), setup 15 s (`:145`), silence 15 s then an end frame (`:237-241`). The Twilio REST client has no timeout, and `asyncio.wait_for` cannot stop a worker thread (ADR-014 PLANNED).
+
+**Former race (FIXED by PLAN-001).** Before PLAN-001, the relay `finally` block ran `close_message` first and gathered in-flight alert tasks afterwards. A `deliver_alert` task that has not yet reached `claim_alert` when the socket closes finds the call `MESSAGE_CLOSED` and `claim_alert` returns `False` (`state_machine.py:226-227`), so the Urgent or Review SMS is silently dropped. This is directly relevant to FR-015 AC-2 (the Urgent SMS must be claimed before the call is marked closed). Fixed: alerts are now awaited before `close_message`, bounded by `ALERT_WAIT_SECONDS=5`; a failed send remains NFR-003 / ADR-014.
+
+Related failure paths (BUILT, unfixed, ADR-014): `transfer_call` consumes the token and sets `APPROVED_TRANSFER` before `update_call` (`twilio_webhooks.py:90-94`); `hangup_call` closes state before `update_call` (`:98-99`); `/twilio/sms` catches only `KeyError`/`ValueError` (`:123`), so a Twilio or config error returns 500 after the HANGUP code was already `GETDEL`'d (`:116`); `claim_alert` is consumed before the SMS send, so a send failure loses the alert (`:64`, `:85`).
+
+## 5. Design Patterns
+
+| Pattern | Where | ADR |
+|---------|-------|-----|
+| Deterministic state machine as sole authority | `CallState`, `CallStateMachine` (`state_machine.py:17-247`) | ADR-001 |
+| Optimistic concurrency (WATCH/MULTI retry) with pure transition callbacks | `_update` (`:63-88`) | ADR-002 |
+| Verify-before-speak gate (assessment awaited, fixed lines per state) | `screened_answer` (`ws_relay.py:85-97`), `assess` (`:107-121`) | ADR-003 |
+| Validate-then-trust LLM output (strict schema, quote substring check, policy version) | `classifier.verify` (`classifier.py:49-59`) | ADR-004 |
+| Rules in code, not model (weights, dedupe, cap, sticky peak) | `WEIGHTS`, `risk_score`, `_apply` | ADR-005 |
+| Digest-only, single-use, expiring bearer credentials | `issue_approval`, `approve_transfer`, `code_key`, `hangup_key` | ADR-006 |
+| Claim-before-send alert reservation | `claim_alert` (`:220-236`), `notify_risk` | ADR-007 |
+| Persisted deadline enforced by polling | `set_rose` (`:97-120`), relay control poll (`ws_relay.py:161-180`) | ADR-008 |
+| Event log replay (Redis stream, cursor resume, heartbeat) | `publish_call`, `stream_events` (`dashboard_api.py:29-56`) | ADR-009 |
+| Router-level dependency guard | `require_twilio_form`, `require_dashboard` | ADR-010 |
+| Redaction at every egress boundary | `security.redact` | ADR-011 |
+| Generation counter for supersession | `turn_id` bump on `attach`; `relay_id` ownership (`:122-134`, `:136-144`) | ADR-002 |
+| Shielded task + cancel helper | `asyncio.shield`, `cancel()` (`ws_relay.py:124-128`) | ADR-003 |
+| Test seam | `CallStateMachine.from_env` monkeypatched; `fakeredis` | ADR-018 |
+
+## 6. Trust Boundaries & Threats
+
+STRIDE-lite per boundary. Only boundaries that exist in the code are listed. S/T/R/I/D/E = Spoofing, Tampering, Repudiation, Information disclosure, Denial of service, Elevation of privilege. NFR/FR identifiers refer to `docs/requirements/`.
+
+| Boundary | What crosses it (source ref) | Threats | Mitigation |
+|----------|------------------------------|---------|------------|
+| Twilio HTTP webhooks (`/twilio/voice`, `/status`, `/sms`) | Form-encoded POST, `X-Twilio-Signature` (`security.py:41-49`, router dependency `twilio_webhooks.py:15`) | S, T, E | HMAC check over `PUBLIC_BASE_URL` + raw path + query + fields; forwarded headers ignored; fail-closed if `TWILIO_AUTH_TOKEN` unset (`security.py:34-38`); 415 on wrong content type. ADR-010, NFR-001, US-002. |
+| Twilio WebSocket `/ws/relay` | Upgrade signature, JSON frames (`security.py:52-61`, `ws_relay.py:133,145-249`) | S, T, D | Signature checked before `accept`; setup frame within 15 s, strict type checks, 1008 on malformed frames; one reader task. Frame size and prompt length are unbounded in app code: ACCEPTED RISK until NFR-004 item 7 (PLANNED, ADR-016), because only Twilio-signed peers reach the socket. |
+| Caller speech (untrusted text) | `voicePrompt` into history, classifier, SMS, SSE (`ws_relay.py:216-234`) | T, I, E | Caller text has no authority: no LLM tools, routing only from code (ADR-001, `personas.py:13-20`); `redact()` before LLM history, SMS and SSE (`ws_relay.py:231`, `twilio_webhooks.py:75`, `dashboard_api.py:36,40`; ADR-011, NFR-002). Gap: classifier receives raw turns (`ws_relay.py:227`), so raw PII reaches Anthropic: PLANNED fix ADR-015, NFR-002 item 6. |
+| Classifier LLM (Anthropic, outbound) | Caller turns out; structured signals in (`classifier.py:66-90`) | T, I, E, D | Strict Pydantic schema (`extra="forbid"`), exact-substring quote verification, policy and turn match, weights in code (ADR-004, ADR-005, US-004); 8 s timeout, `max_retries=0`, failure leaves the turn unassessed so approval is blocked (`ws_relay.py:119-121`, NFR-003). Quote verifies words, not category choice: ACCEPTED RISK, caregiver is the final authority. |
+| Screener LLM (Anthropic, outbound) | History out; free text to TTS (`ws_relay.py:34-46,70-83`) | T, I, D | No tools, no call control (ADR-001); only used in SCREENING or Rose; `max_tokens=120`, 12 s bound, FALLBACK on failure (ADR-003, NFR-003). Output to TTS is unfiltered: ACCEPTED RISK, prompt forbids requesting credentials and the model cannot act. |
+| Caregiver SMS (inbound) | `From`, `To`, `Body` commands (`twilio_webhooks.py:102-127`) | S, T, R, E | Twilio signature first; exact `From`/`To` match to configured numbers; only `HANGUP <10 hex>` and `APPROVE <10 hex> <token>` accepted (`:110-112`); code is call-bound, TTL'd, digest-keyed; HANGUP is `GETDEL` single-use; approval token redeemed with `authenticated=True` and compared with `hmac.compare_digest` (ADR-006, ADR-007, US-008, US-009). Repudiation: no audit log beyond the dashboard stream, ACCEPTED RISK until NFR-006 (PLANNED, ADR-017). |
+| Caregiver SMS (outbound) | Alert text with redacted evidence quote, code, approval token (`twilio_webhooks.py:55-85`) | I, D | Quote redacted and cut to 120 chars (`:75`); at most one Review and one Urgent per call via `claim_alert` (ADR-007); sent only to configured `CAREGIVER_PHONE_NUMBER`. Token travels over SMS (carrier channel): ACCEPTED RISK, by design (trusted caregiver channel, 120 s TTL, single use). Lost alert on send failure: PLANNED (NFR-003 item 7, ADR-014). |
+| Dashboard REST/SSE | Bearer token, `/api/*` controls, `Last-Event-ID` (`security.py:25-31`, `dashboard_api.py:17,59-131`) | S, T, E, I | Router-level bearer check, `hmac.compare_digest`, 401 when `DASHBOARD_TOKEN` unset (US-014); `Literal`/`StrictBool` request models; cursor regex-validated (`:61`); transfer and hangup need a single-use TTL'd credential from `/token` (ADR-006); Rose gated to containment (`state_machine.py:105`); stream contains redacted text only (ADR-009, ADR-011). No CORS, same-origin Next rewrite; no rate limiting on `/api/*`: ACCEPTED RISK for a single-caregiver demo. |
+| Twilio REST (outbound) | `calls(sid).update(twiml\|status)`, `messages.create` (`twilio_webhooks.py:38-48`) | T, D, E | Destination comes only from `SENIOR_PHONE_NUMBER`, validated as E.164 (`:31-35,88-94`); never from caller or model (ADR-001). No SDK timeout, no failure compensation: PLANNED (NFR-003 item 6, ADR-014). |
+| Redis | State, digests, SMS and hangup keys, event stream (`state_machine.py`, `dashboard_api.py`) | T, I, D, E | Treated as trusted infrastructure; credentials stored as SHA-256 digests only; stream and snapshots hold redacted or categorical data (ADR-006, ADR-011). No auth or TLS configured in code, state keys never expire, WATCH loop unbounded: ACCEPTED RISK for the demo, hardening PLANNED (NFR-004 items 4, 5, 8, ADR-016). |
+| Environment / config | `PUBLIC_BASE_URL`, tokens, phone numbers, `ROSE_DURATION_SECONDS` (`config.py:5-16`, `state_machine.py:98`) | T, E | Origin validated as bare HTTPS (`config.py:9-11`); token TTL 1-300 (`state_machine.py:54`); Rose capped at 600 s regardless of env (`:112`; ADR-008, US-011). Missing phone env yields a 500 rather than 403: known drift, PLANNED (ADR-014). |
+| Dashboard to backend proxy | Bearer token and `/api/*` traffic through the Next rewrite to `BACKEND_ORIGIN`, default `http://127.0.0.1:8000` (`dashboard/next.config.mjs:1-7`) | I, S | Safe on loopback. If the backend is not on loopback, the bearer token crosses the Next proxy in plaintext. Mitigation: require an https `BACKEND_ORIGIN` or co-locate on loopback. ACCEPTED RISK for local/hackathon deployments. |
+| Third-party dependencies | `anthropic`, `twilio`, `redis`, `fastapi`, `pydantic`, `uvicorn`, `python-multipart`, `httpx`, `next`, `react` (`requirements.txt`, `dashboard/package.json`; DI-004/DI-005) | T | Ranges declared (NFR-007 item 3); no CI or dependency scanning yet: PLANNED (NFR-007 item 5, ADR-018). |
+| Child processes / IPC | None in the application. `parallel_team.py` and `team_mcp.py` are development tooling outside the service. | n/a | Out of scope for the runtime threat model. |
+
+### Highest-priority open threats
+
+1. FIXED by PLAN-001: lost Urgent alert on close (race above). Alerts are awaited before `close_message`, bounded by `ALERT_WAIT_SECONDS=5`; the residual risk (a failed send) is tracked under NFR-003 / ADR-014.
+2. Raw caller PII sent to the classifier provider, I, NFR-002 item 6 (ADR-015).
+3. Unbounded `caller_turns`, history and WATCH loop, D, NFR-004 (ADR-016).
+4. FIXED by PLAN-001: high-risk caller no longer stays on the line; FR-015 disconnects after `DISCONNECT_DELAY_SECONDS` (ADR-012). Residual risk (a failed Twilio update or send) is tracked under NFR-003 / ADR-014.
+
+## 7. Decision Notes
+
+ADR-001..ADR-011 record decisions already in the code (retroactive). ADR-012..ADR-018 are ACCEPTED (user sign-off 2026-12-11); only ADR-012 is implemented so far (PLAN-001), ADR-013..018 are still planned.
+
+**ADR-012 (FR-015 disconnect) is decided as Option B, a relay-local timer, and is implemented in PLAN-001.** `DISCONNECT_DELAY_SECONDS` defaults to 45 (valid 5-300; invalid values raise). Rose can only be started from the dashboard and only in CONTAINMENT, so the delay is the caregiver's window. A reattach or Rose off arms a fresh delay. `close_message` has an `unless_rose` guard for the disconnect path only; Rose expiry always closes. `end_call` is shared by Rose expiry and the disconnect, awaits alert tasks (bounded by `ALERT_WAIT_SECONDS=5`) before `close_message`, and wraps `update_call` in try/except. The trade-off accepted with Option B is no dashboard countdown and a delay that resets on each reconnect.

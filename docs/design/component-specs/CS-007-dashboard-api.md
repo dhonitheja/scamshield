@@ -1,0 +1,60 @@
+---
+id: "CS-007"
+title: "dashboard_api and events: authenticated controls and redacted SSE stream"
+type: "component-spec"
+status: "approved"
+version: "1.0"
+created: "2026-12-11"
+author: "component-spec-author-agent"
+source_files: ["backend/app/dashboard_api.py"]
+satisfies_fr: ["FR-010", "FR-011", "FR-012", "FR-014"]
+satisfies_nfr: ["NFR-001", "NFR-002", "NFR-004"]
+constrained_by_adrs: ["ADR-006", "ADR-008", "ADR-009", "ADR-011", "ADR-013", "ADR-014", "ADR-016"]
+---
+
+# CS-007: dashboard_api (plus planned events.py)
+
+## Description
+Router `prefix="/api"` with `dependencies=[Depends(require_dashboard)]` (`dashboard_api.py:17`). Publishes redacted call events to Redis stream `scamshield:dashboard:events` and serves them over SSE, and exposes single-use control actions.
+
+## Public Interface
+- `STREAM = "scamshield:dashboard:events"` (`:18`).
+- `async get_machine()` (`:21`): FastAPI generator dependency; `from_env()` then `redis.aclose()` in `finally`.
+- `async publish_call(machine, sid, snapshot, *, transcript=None, evidence=None)` (`:29-42`): payload `{callSid, state, turn_id, current_risk, peak_risk, rose_active}` plus redacted `transcript` and evidence quotes; `xadd(..., maxlen=2000)`.
+- `async stream_events(redis, cursor)` (`:45`): `xread(count=64, block=15000)`; yields `: heartbeat` on empty read, else `id/event: call/data` frames.
+- `GET /api/events` (`:59`): `Last-Event-ID` must match `[0-9]{1,19}-[0-9]{1,19}` else 400; `text/event-stream`, `Cache-Control: no-store`, `X-Accel-Buffering: no`.
+- `POST /api/calls/{sid}/token` (`:95`): body `{action: "transfer"|"hangup"}`; transfer returns `issue_approval`; hangup stores `scamshield:hangup:<sha256(sid\0token)>` with TTL; response `Cache-Control: no-store`.
+- `POST /api/calls/{sid}/transfer` (`:110`), `/hangup` (`:117`, `redis.delete(hangup_key)` must return truthy), `/rose` (`:126`, `{enabled: StrictBool}`) all return 204.
+- `call_errors()` (`:80`): `KeyError` to 404, `ValueError` to 409.
+
+## Invariants
+- Every stored or emitted event passes through `redact` (ADR-011). Bearer check is fail-closed (CS-002).
+- Action credentials are single use: transfer via `approve_transfer`, hangup via `DEL` count.
+- Auth failure is 401 before any state access.
+
+## Internal Data Structures
+Stream entries `{"event": json}`; Pydantic request models `TokenRequest`, `Credential` (token 1-128 chars), `RoseRequest`.
+
+## Key Algorithms
+Cursor-resumed blocking stream read; heartbeat on timeout.
+
+## Component Interactions
+CS-004 (machine), CS-006 (`transfer_call`, `hangup_call`), CS-002. `publish_call` is imported by CS-005 (`ws_relay.py:17`).
+
+## Planned changes
+1. **`events.py` (FR-014, ADR-013).** New module with `STREAM` and `publish_call`, importing only `security.redact` and the snapshot type (no import of `twilio_webhooks`/`dashboard_api`), which breaks the cycle `dashboard_api -> twilio_webhooks -> dashboard_api`. `dashboard_api.py` keeps `from .events import STREAM, publish_call` so existing `dashboard_api.STREAM` and `publish_call` references (tests, CS-005) still resolve; `stream_events` stays in `dashboard_api`. CS-005 and CS-006 import from `events`.
+2. **Shared client (ADR-016).** `get_machine` stops closing a shared client: `await machine.aclose()` (CS-004 item 3). SSE uses a dedicated client (or `socket_timeout` of at least 16 s) because `xread block=15000` would otherwise time out.
+3. **Error mapping (ADR-014/016).** `call_errors` adds `StateContention` to 503, and `TwilioRestException` or a wrapped `TwilioError` from `transfer_call` to 502 (credential already consumed; documented). Hangup keeps closing state before the REST call (fail closed); retried twice in CS-006.
+4. **FR-015/FR-011 interplay.** No change to the `rose` handler: under the chosen Option B the relay's control poll sees `rose_active` in the persisted state and clears or re-arms its own disconnect deadline (CS-005 item 1). The handler still only calls `set_rose` and publishes.
+5. **NFR-006.** Log `event=dashboard_action` with `action` and `call_ref`; never the token.
+6. **NFR-002.4.** Stream retention (no TTL) is an open decision; the cap stays `maxlen=2000` (approximate).
+
+## Traceability
+| Requirement | Evidence |
+|---|---|
+| FR-012 | `dashboard_api.py:17-126` |
+| FR-010 | `:110-123` |
+| FR-011 control | `:126-132` |
+| FR-014 publish (planned) | change 1 |
+| NFR-002.2/.4 | `:29-42` |
+| NFR-004.1 | `:42` (`maxlen=2000`) |

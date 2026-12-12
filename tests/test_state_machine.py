@@ -1,8 +1,10 @@
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from fakeredis.aioredis import FakeRedis
 
+from backend.app import state_machine
 from backend.app.state_machine import CallState, CallStateMachine
 
 
@@ -99,5 +101,32 @@ def test_expired_or_closed_approvals_fail():
         assert (await machine.start("A")).state == CallState.MESSAGE_CLOSED
         with pytest.raises(ValueError):
             await machine.begin_turn("A")
+
+    asyncio.run(scenario())
+
+
+# FR-015.1 AC-3 (CS-004 item 5): close_message(unless_rose=True) skips while Rose is live, closes once its
+# deadline is reached; the default call stays unguarded so caregiver hangup still ends a Rose call.
+def test_close_message_unless_rose_guard(monkeypatch):
+    now = [1000]
+    monkeypatch.setattr(state_machine, "time", SimpleNamespace(time=lambda: now[0]))
+    monkeypatch.delenv("ROSE_DURATION_SECONDS", raising=False)
+
+    async def scenario():
+        machine = CallStateMachine(FakeRedis())
+        for sid in ("A", "B"):
+            await machine.attach(sid, "relay")
+            await assess(machine, 75, sid=sid)
+            assert (await machine.set_rose(sid, enabled=True)).rose_deadline == 1120
+        now[0] = 1060
+        kept = await machine.close_message("A", relay_id="relay", unless_rose=True)
+        assert (kept.state, kept.rose_deadline) == (CallState.CONTAINMENT, 1120)
+        assert await machine.snapshot("A") == kept
+        now[0] = 1120
+        assert (await machine.snapshot("A")).rose_active
+        closed = await machine.close_message("A", relay_id="relay", unless_rose=True)
+        assert (closed.state, closed.rose_deadline) == (CallState.MESSAGE_CLOSED, None)
+        now[0] = 1060
+        assert (await machine.close_message("B")).state == CallState.MESSAGE_CLOSED
 
     asyncio.run(scenario())

@@ -26,7 +26,7 @@ flowchart LR
 | --- | --- |
 | Current 0–39, peak below 70 | Continue screening. A caregiver may approve transfer after a successful assessment. |
 | Current 40–69, peak below 70 | Ask a fixed clarifying question. Reserve at most one Review SMS per call. |
-| Peak at least 70 | Enter containment and offer to take a message. Reserve at most one Urgent SMS. Transfer stays blocked for this call even if current risk falls. The caregiver may enable Grandma Rose. |
+| Peak at least 70 | Enter containment and speak the fixed containment line. Reserve at most one Urgent SMS. Unless Grandma Rose is enabled, the relay ends the call after `DISCONNECT_DELAY_SECONDS` (default 45). Transfer stays blocked for this call even if current risk falls. The caregiver may enable Grandma Rose. |
 
 Weights are 30 for suspicious payment, 25 each for authority impersonation, family emergency and credentials/OTP, 20 each for secrecy and remote access, and 15 for urgency/threat. Quote verification checks that words occurred. The category assigned to those words is still a model judgment.
 
@@ -36,7 +36,7 @@ Redis WATCH/MULTI transactions serialize updates to each call snapshot and trans
 
 The dashboard authenticates with a bearer token. For transfer or hangup it first requests a single-use action credential for the selected call. SMS commands require a signed form from the configured caregiver number addressed to the configured Twilio number. Every alert includes a short-lived call code for `HANGUP <call-code>`. An eligible Review alert also offers `APPROVE <call-code> <token>`. The default credential lifetime is 120 seconds. END, STOP and CANCEL are never call controls. Alert reservations occur before sending, so a delivery failure can use the band's one attempt.
 
-Grandma Rose is available only on an active containment relay. The first activation starts a 600-second maximum window. Each activation uses the earlier of its configured deadline and the end of that original window. Disabling Rose returns the conversation to ordinary containment. On active Rose expiry the relay cancels playback, sends an end frame and requests Twilio call completion. Ordinary silence triggers a reprompt after 15 seconds and ends the relay after a second idle interval. Relay cleanup closes the owning session's state as `MESSAGE_CLOSED`.
+Grandma Rose is available only on an active containment relay. The first activation starts a 600-second maximum window. Each activation uses the earlier of its configured deadline and the end of that original window. Disabling Rose before its deadline re-arms a fresh disconnect delay. Rose expiry and the high-risk disconnect share one `end_call` path: it waits up to 5 seconds for pending alerts, closes the state as `MESSAGE_CLOSED` (the disconnect path skips this while Rose is active), cancels playback, sends an end frame and requests Twilio call completion. A Twilio failure is logged by error class only; the state and socket still close. Ordinary silence triggers a reprompt after 15 seconds and ends the relay after a second idle interval. Relay cleanup waits for pending alerts, then closes the owning session's state as `MESSAGE_CLOSED`, so an Urgent claim is not lost to the close race (the wait is bounded at 5 seconds; a failed SMS send can still lose the alert until NFR-003 retry handling lands).
 
 ## Transcript and event boundaries
 
@@ -55,7 +55,7 @@ Use Python 3.11+, Redis with Streams and GETDEL support, Node.js compatible with
 | FastAPI public endpoint | `PUBLIC_BASE_URL` is the external HTTPS origin with no path. Forward HTTP and WebSocket traffic, preserving path, query and signature header. |
 | Twilio | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, `CAREGIVER_PHONE_NUMBER`, `SENIOR_PHONE_NUMBER`. Use E.164 format for all three numbers. |
 | Anthropic | `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL`. Optional `ANTHROPIC_CLASSIFIER_MODEL` overrides the model for structured evidence extraction. |
-| Redis and controls | `REDIS_URL` defaults to `redis://localhost:6379/0`. Set `DASHBOARD_TOKEN` for caregiver access. `ROSE_DURATION_SECONDS` defaults to 120. A shorter positive duration makes expiry observable during a demo. |
+| Redis and controls | `REDIS_URL` defaults to `redis://localhost:6379/0`. Set `DASHBOARD_TOKEN` for caregiver access. `ROSE_DURATION_SECONDS` defaults to 120. `DISCONNECT_DELAY_SECONDS` defaults to 45 (valid 5-300) and sets how long a contained call stays up before the caregiver must enable Rose. A shorter positive duration makes expiry observable during a demo. |
 | Next.js | `BACKEND_ORIGIN` defaults to `http://127.0.0.1:8000`. Next.js forwards same-origin dashboard API requests to FastAPI. |
 
 From the repository root on Windows, use the project interpreter and start the backend with Redis running.
