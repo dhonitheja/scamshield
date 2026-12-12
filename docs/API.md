@@ -10,6 +10,8 @@ Twilio submits `application/x-www-form-urlencoded` requests with the `X-Twilio-S
 | `POST /twilio/sms` | `From`, `To`, `Body` | 200 with empty TwiML for accepted or ignored caregiver commands |
 | `POST /twilio/status` | `CallSid`, `CallStatus` | 204 with an empty body, including on repeat delivery |
 
+On a terminal `CallStatus` (`completed`, `failed`, `busy`, `no-answer` or `canceled`, matched exactly) the status callback closes the call state as `MESSAGE_CLOSED` and publishes one closing dashboard event; any relay still attached to that call exits within one control poll. Non-terminal statuses and unknown call SIDs are ignored and create no state. A Redis failure returns 500 so the error is visible to operators; Twilio does not retry voice status callbacks on 5xx by default, so the relay's own cleanup remains the primary close path. Twilio only calls this route when the phone number's "Call status changes" webhook (or a `StatusCallback`) is set to `https://<PUBLIC_BASE_URL>/twilio/status`; nothing in this service configures that for you.
+
 For a service configured at `https://screen.example.org`, the inbound voice response is equivalent to
 
 ```xml

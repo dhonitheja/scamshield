@@ -39,6 +39,7 @@ Call flow: Twilio `POST /twilio/voice` → TwiML `<Connect><ConversationRelay ur
 - `personas.py`: greeting, screener system prompt and `ROSE_PROMPT`. The screener has no transfer or hangup power, and that is by design.
 - Rose mode: `state_machine.set_rose` persists an enabled flag and deadline (capped at 10 min). The `ws_relay` loop enforces the deadline against the persisted state, and replies use `ROSE_PROMPT` while `rose_active`.
 - `twilio_webhooks.py` SMS/transfer flow: `notify_risk` → `claim_alert` rate limit → SMS to `CAREGIVER_PHONE_NUMBER`. Codes are call-bound with a TTL under `scamshield:sms:` and `scamshield:hangup:`. Inbound `/twilio/sms` accepts only `HANGUP <code>` and `APPROVE <code> <token>`. Transfers are a Twilio REST call update with `<Dial>` to `SENIOR_PHONE_NUMBER`. Blocking Twilio client calls run via `asyncio.to_thread`.
+- `/twilio/status` (FR-014): on an exact terminal `CallStatus` it calls `close_message(sid, external=True)`, which closes the state, detaches `relay_id` (the live relay exits on its next poll) and returns `None` if already closed, so exactly one closing event is published. Unknown SIDs create no state. `publish_call`/`STREAM` live in `events.py` (a leaf module; `dashboard_api` re-exports them) to avoid an import cycle.
 - `dashboard_api.py`: router-level `require_dashboard` (bearer `DASHBOARD_TOKEN`). `publish_call` redacts, then `XADD`s to Redis stream `scamshield:dashboard:events` (capped 2000). The SSE endpoint resumes via `Last-Event-ID` and sends a 15 s heartbeat. It also has transfer/hangup/rose control POSTs under `/api/calls/{sid}/`.
 - `dashboard/`: `app/page.js` reads SSE with `fetch` streaming and an `Authorization: Bearer` header, because `EventSource` can't send headers.
 
@@ -52,11 +53,11 @@ Call flow: Twilio `POST /twilio/voice` → TwiML `<Connect><ConversationRelay ur
 
 ## Status vs spec
 
-Built: webhooks, relay, classifier, state machine, redaction, `dashboard_api.py`, the `dashboard/` app, SMS alerts and inbound commands, transfers, and Rose mode. Still open: `/twilio/status` is a 204 no-op; adversarial gaps remain (real-LLM injection path, expired or other-call HANGUP codes, Rose cutoff while idle, Urgent SMS redaction); `main.py` has no Redis lifespan, so `CallStateMachine.from_env()` creates a new client per request.
+Built: webhooks, relay, classifier, state machine, redaction, `dashboard_api.py`, the `dashboard/` app, SMS alerts and inbound commands, transfers, and Rose mode. Still open: adversarial gaps remain (real-LLM injection path, expired or other-call HANGUP codes, Rose cutoff while idle, Urgent SMS redaction); `main.py` has no Redis lifespan, so `CallStateMachine.from_env()` creates a new client per request.
 
 ## Tests
 
-Files: `test_disconnect`, `test_classifier`, `test_state_machine`, `test_ws_relay`, `test_twilio_webhooks`, `test_dashboard_api`, `test_rose_mode`, `test_adversarial`. The full suite is currently 84 passing (`test_disconnect` covers FR-015 auto-disconnect). Requirements (FR/NFR/US, traceability matrix) live in `docs/requirements/`.
+Files: `test_status_callback`, `test_disconnect`, `test_classifier`, `test_state_machine`, `test_ws_relay`, `test_twilio_webhooks`, `test_dashboard_api`, `test_rose_mode`, `test_adversarial`. The full suite is currently 110 passing (`test_disconnect` covers FR-015 auto-disconnect). Requirements (FR/NFR/US, traceability matrix) live in `docs/requirements/`.
 
 The tests use `fakeredis.aioredis.FakeRedis`, `asyncio.run` inside sync tests (pytest-asyncio isn't used), and `fastapi.testclient.TestClient`. Relay tests monkeypatch `CallStateMachine.from_env`, `ws_relay.classify_turn`, and `ws_relay.stream_reply`, and sign requests with `RequestValidator(TOKEN).compute_signature`. Follow that pattern rather than hitting Anthropic, Twilio, or Redis.
 

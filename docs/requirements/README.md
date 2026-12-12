@@ -15,7 +15,7 @@ These requirements describe ScamShield 0.2.0 as built. They were taken from the 
 ## Planned work
 
 - FR-015: High-risk auto-disconnect.
-- FR-014: the `/twilio/status` callback reconciles call state. It is currently a 204 no-op.
+- FR-014: the `/twilio/status` callback reconciles call state. Implemented (PLAN-003).
 - NFR-004: shared Redis lifecycle, a TTL on call state, and bounded history.
 - NFR-005: a latency target.
 - NFR-006: logging and a health endpoint.

@@ -1,6 +1,5 @@
 """Authenticated caregiver controls and a replayable stream of redacted call events."""
 import hashlib
-import json
 import re
 import secrets
 from contextlib import contextmanager
@@ -11,11 +10,11 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StrictBool
 
 from . import twilio_webhooks
-from .security import redact, require_dashboard
+from .events import STREAM, publish_call  # re-exported: tests and older callers use dashboard_api.*
+from .security import require_dashboard
 from .state_machine import CallState, CallStateMachine
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_dashboard)])
-STREAM = "scamshield:dashboard:events"
 
 
 async def get_machine():
@@ -24,22 +23,6 @@ async def get_machine():
         yield machine
     finally:
         await machine.redis.aclose()
-
-
-async def publish_call(machine, sid, snapshot, *, transcript=None, evidence=None):
-    payload = {
-        "callSid": sid, "state": snapshot.state, "turn_id": snapshot.turn_id,
-        "current_risk": snapshot.current_risk, "peak_risk": snapshot.peak_risk,
-        "rose_active": getattr(snapshot, "rose_active", False),
-    }
-    if transcript is not None:
-        payload["transcript"] = {"role": transcript["role"], "text": redact(transcript["text"])}
-    if evidence is not None:
-        payload["evidence"] = [
-            {"category": s.category.value, "turn_id": s.turn_id, "quote": redact(s.quote)}
-            for s in evidence
-        ]
-    await machine.redis.xadd(STREAM, {"event": json.dumps(payload)}, maxlen=2000)
 
 
 async def stream_events(redis, cursor):

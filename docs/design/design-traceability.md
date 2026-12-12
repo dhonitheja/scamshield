@@ -28,7 +28,7 @@ Source: CS/DI frontmatter (`satisfies_fr`, `satisfies_nfr`, `constrained_by_adrs
 | FR-011 Rose | CS-004, CS-005, CS-007, CS-009 | DI-002 | ADR-008 | state_machine.py:97-120 |
 | FR-012 dashboard API | CS-002, CS-007, CS-008, CS-009 | DI-003, DI-004, DI-005 | ADR-009 | dashboard_api.py |
 | FR-013 dashboard UI | CS-009 | DI-004 | ADR-009 | dashboard/app/page.js |
-| FR-014 status callback | CS-002, CS-004, CS-006, CS-007 | DI-001, DI-005 | ADR-013 | twilio_webhooks.py `status()` (planned) |
+| FR-014 status callback | CS-002, CS-004, CS-006, CS-007 | DI-001, DI-005 | ADR-013 | twilio_webhooks.py `status()`, state_machine.py `close_message`, events.py (implemented, PLAN-003) |
 | FR-015 high-risk disconnect | CS-004, CS-005, CS-006 | DI-001 | ADR-012 | ws_relay.py, state_machine.py (implemented, PLAN-001); AC-1 "update_call exactly once" holds on the success path (ADR-014 allows a 2nd attempt on failure) |
 
 ## 2. NFR -> CS/DI and ADR (every NFR covered)
@@ -104,7 +104,7 @@ Source: CS/DI frontmatter (`satisfies_fr`, `satisfies_nfr`, `constrained_by_adrs
   - ADR-011 and ADR-015 interact: ADR-015 (implemented in PLAN-002, NFR-002.6) redacts once at ingress (`ws_relay.py:268`), so the classifier receives only redacted text.
   - ADR-012(A) and ADR-016 change `_update`/`CallSnapshot` (new fields need defaults). ADR-014 adds NO CallSnapshot fields (release_alert reuses the *_alert_claimed flags) but also edits state_machine.py; plan all three as one state-machine change.
   - NFR-006 item 3 (metrics) is deferred in ADR-017 (no metrics sink chosen).
-  - ADR-013 requires moving `publish_call`/`STREAM` to a neutral module with re-exports.
-  - ADR-012..018 are accepted (2026-12-11); ADR-012 and ADR-015 are implemented so far (PLAN-001, PLAN-002). ADR-013, 014, 016, 017 and 018 are still planned.
+  - ADR-013 moved `publish_call`/`STREAM` to `events.py` with re-exports (done, PLAN-003).
+  - ADR-012..018 are accepted (2026-12-11); ADR-012, ADR-013 and ADR-015 are implemented so far (PLAN-001, PLAN-003, PLAN-002). ADR-014, 016, 017 and 018 are still planned.
   - Former bug (ws_relay finally: close_message before gather(alerts)) is fixed in PLAN-001 (alerts awaited, bounded by ALERT_WAIT_SECONDS=5).
 - ADR status: 18 accepted, 0 proposed, 0 superseded or deprecated.

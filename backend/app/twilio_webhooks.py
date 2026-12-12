@@ -9,10 +9,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from twilio.rest import Client
 
 from .config import relay_url
+from .events import publish_call
 from .security import redact, require_twilio_form
 from .state_machine import CallStateMachine
 
 router = APIRouter(prefix="/twilio", dependencies=[Depends(require_twilio_form)])
+TERMINAL_STATUSES = frozenset({"completed", "failed", "busy", "no-answer", "canceled"})
 
 
 @router.post("/voice")
@@ -24,7 +26,19 @@ async def voice() -> Response:
 
 
 @router.post("/status", status_code=204)
-async def status() -> Response:
+async def status(request: Request) -> Response:
+    fields = await request.form()  # cached; require_twilio_form already parsed and verified it
+    if fields.get("CallStatus") in TERMINAL_STATUSES:
+        sid = str(fields.get("CallSid", ""))
+        machine = CallStateMachine.from_env()
+        try:
+            closed = await machine.close_message(sid, external=True)
+            if closed is not None:
+                await publish_call(machine, sid, closed)
+        except (KeyError, ValueError):
+            pass  # Unknown or missing SID: a callback never creates state.
+        finally:
+            await machine.redis.aclose()
     return Response(status_code=204)
 
 

@@ -18,7 +18,7 @@ Primary entry point: a Twilio inbound call. The public API is not a library call
 1. Twilio posts to `/twilio/voice` (`twilio_webhooks.py:18-23`). The router dependency `require_twilio_form` (`security.py:41-49`) runs first: content type must be form-encoded (415), then the HMAC is checked against `public_origin() + raw_path + query` (403). No Redis is touched (ADR-010).
 2. The handler returns TwiML `<Connect><ConversationRelay url=relay_url() interruptible="speech">` (`:20-23`). `relay_url()` is `wss://<PUBLIC_BASE_URL host>/ws/relay` (`config.py:15-16`).
 3. Twilio opens the WebSocket. `valid_ws_signature` (`security.py:52-61`) tries wss and https, with and without trailing slash. Failure closes with 1008 before `accept` (`ws_relay.py:133-135`).
-4. `POST /twilio/status` is a signed 204 no-op (`twilio_webhooks.py:26-28`). FR-014 PLANNED (ADR-013): terminal statuses will call `close_message(sid)` with no `relay_id`, ignore unknown SIDs (no state created), be idempotent, and publish a dashboard event via a neutral `events.py`.
+4. `POST /twilio/status` (signed, always 204). FR-014 BUILT (ADR-013, PLAN-003): terminal statuses call `close_message(sid, external=True)`, which closes, revokes approvals, clears Rose and detaches any live relay in one transaction and returns None if already closed. A snapshot result is published via `events.publish_call`; unknown SIDs create no state; non-terminal statuses are ignored.
 
 ## 2. Initialization
 

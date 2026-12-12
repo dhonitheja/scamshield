@@ -130,3 +130,53 @@ def test_close_message_unless_rose_guard(monkeypatch):
         assert (await machine.close_message("B")).state == CallState.MESSAGE_CLOSED
 
     asyncio.run(scenario())
+
+
+# FR-014.3 AC-1, FR-014.2 AC-2 (CS-004 item 8, ADR-013): external close detaches the relay, revokes approval and
+# clears Rose; a repeat returns None (no write, no second event); the stale relay's finally then sees a detached
+# snapshot and will not publish; an unknown SID raises instead of creating state.
+def test_close_message_external_is_idempotent_and_detaches():
+    async def scenario():
+        machine = CallStateMachine(FakeRedis())
+        await machine.attach("A", "relay")
+        await assess(machine, 75)
+        await machine.set_rose("A", enabled=True, duration_seconds=60)
+        closed = await machine.close_message("A", external=True)
+        assert (closed.state, closed.relay_id, closed.rose_active) == (CallState.MESSAGE_CLOSED, None, False)
+        assert await machine.snapshot("A") == closed
+        assert await machine.close_message("A", external=True) is None
+        assert await machine.snapshot("A") == closed
+        stale = await machine.close_message("A", relay_id="relay")
+        assert stale.relay_id != "relay"
+        assert stale.state == CallState.MESSAGE_CLOSED
+        with pytest.raises(ValueError):
+            await machine.begin_turn("A", relay_id="relay")
+
+        await machine.start("B")
+        await assess(machine, 40, sid="B")
+        token = await machine.issue_approval("B")
+        assert (await machine.close_message("B", external=True)).state == CallState.MESSAGE_CLOSED
+        assert not await machine.approve_transfer("B", token, authenticated=True)
+
+        with pytest.raises(KeyError):
+            await machine.close_message("missing", external=True)
+        with pytest.raises(KeyError):
+            await machine.snapshot("missing")
+        with pytest.raises(ValueError):
+            await machine.close_message("", external=True)
+
+    asyncio.run(scenario())
+
+
+# FR-006 regression: the default close_message is unchanged by the external keyword (re-close returns a snapshot,
+# relay_id is kept).
+def test_close_message_default_unchanged():
+    async def scenario():
+        machine = CallStateMachine(FakeRedis())
+        await machine.attach("A", "relay")
+        first = await machine.close_message("A")
+        assert (first.state, first.relay_id) == (CallState.MESSAGE_CLOSED, "relay")
+        again = await machine.close_message("A", relay_id="relay")
+        assert again is not None and again.relay_id == "relay"
+
+    asyncio.run(scenario())

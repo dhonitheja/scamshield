@@ -29,7 +29,7 @@ Telephony, speech relay and SMS. The Python package is used only for `RequestVal
 | TwiML `<Response><Dial>number</Dial></Response>` | `:92-94` | Transfer to `SENIOR_PHONE_NUMBER` |
 
 ## Data Exchanged
-- Inbound webhooks (form-urlencoded): `/twilio/voice`, `/twilio/status` (`CallSid`, `CallStatus`, planned FR-014), `/twilio/sms` (`From`, `To`, `Body`). Header `X-Twilio-Signature` over `PUBLIC_BASE_URL + path + query + sorted fields`.
+- Inbound webhooks (form-urlencoded): `/twilio/voice`, `/twilio/status` (`CallSid`, `CallStatus`; terminal values close the call, FR-014 implemented in PLAN-003), `/twilio/sms` (`From`, `To`, `Body`). Header `X-Twilio-Signature` over `PUBLIC_BASE_URL + path + query + sorted fields`.
 - ConversationRelay WebSocket (JSON text frames). Twilio to server: `setup` (with `callSid`), `prompt` (`voicePrompt`, `last`), `interrupt` (`utteranceUntilInterrupt`), `error`. Server to Twilio: `{"type":"text","token":...,"last":bool}` and `{"type":"end"}`. Upgrade is signed (`ws_relay.py:133`, `security.py:52`), verified against `wss`/`https` URL variants with and without a trailing slash.
 - REST: `calls(sid).update` takes `status` or `twiml`; errors raise `TwilioRestException`.
 - Env: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, `CAREGIVER_PHONE_NUMBER`, `SENIOR_PHONE_NUMBER`.

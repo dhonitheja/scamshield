@@ -18,7 +18,7 @@ Status legend: **BUILT** = in the code today; **PLANNED** = specified by a requi
 | Item | Status |
 |------|--------|
 | Webhooks, relay, classifier, state machine, SMS, transfer, Rose, dashboard API/UI | BUILT (ADR-001..011, retroactive) |
-| FR-014 status callback reconciliation (`twilio_webhooks.py:26-28` is a 204 no-op) | PLANNED (ADR-013) |
+| FR-014 status callback reconciliation (`status()` closes known calls on terminal statuses) | BUILT (ADR-013, PLAN-003) |
 | FR-015 automatic high-risk disconnect | BUILT (ADR-012 Option B, PLAN-001) |
 | NFR-002 item 6 classifier receives redacted turns | IMPLEMENTED in PLAN-002 (ADR-015); `ws_relay.py:268-269` stores `clean = redact(prompt)`, `POLICY_VERSION = "scamshield-v2"` |
 | NFR-003 items 6-7 Twilio REST failure handling, alert loss | PLANNED (ADR-014) |
@@ -61,6 +61,7 @@ Status legend: **BUILT** = in the code today; **PLANNED** = specified by a requi
  External dependencies
    Anthropic API   <-- classifier.classify_turn (messages.parse, 8 s, max_retries=0)
                    <-- ws_relay.stream_reply   (messages.stream, max_tokens=120, max_retries=0)
+   events.py       <-- ws_relay, dashboard_api, twilio_webhooks (publish_call, STREAM; imports only security)
    Twilio REST     <-- twilio_webhooks.send_sms / update_call (twilio.rest.Client)
    Redis           <-- state_machine (state, approval), twilio_webhooks (sms code keys),
                        dashboard_api (hangup keys, stream scamshield:dashboard:events)
@@ -79,7 +80,7 @@ Import edges, verified from the `import` statements:
 | `state_machine` | `classifier` (`state_machine.py:14`) |
 | `classifier`, `config`, `personas` | none (leaves) |
 
-Constraint: `twilio_webhooks` cannot import `dashboard_api` (a cycle, because `dashboard_api` imports `twilio_webhooks`). FR-014 needs to publish dashboard events from the status callback, so ADR-013 moves `publish_call` and `STREAM` to a neutral module (`events.py`, PLANNED) and keeps re-exports, because tests reference `dashboard_api.STREAM` and `dashboard_api.stream_events`.
+Constraint: `twilio_webhooks` cannot import `dashboard_api` (a cycle, because `dashboard_api` imports `twilio_webhooks`). FR-014 needs to publish dashboard events from the status callback, so ADR-013 moves `publish_call` and `STREAM` to a neutral module (`events.py`, BUILT in PLAN-003) and keeps re-exports, because tests reference `dashboard_api.STREAM` and `dashboard_api.stream_events`.
 
 ## 2. Layer Architecture
 
@@ -94,7 +95,7 @@ Dependencies point strictly downward; there are no cycles today.
 | L0 Utilities | `config.py`, `security.py` | Origin derivation, signature checks, bearer check, redaction (ADR-010, ADR-011). |
 | Presentation | `dashboard/` (Next.js, `app/page.js`) | Reads SSE via `fetch` + Bearer; calls `/api/*` controls (ADR-009). |
 
-Layer exceptions to note: `ws_relay` (L3) reaches into `dashboard_api` and `twilio_webhooks` (both L3) for `publish_call`, `notify_risk` and `update_call`. This sibling coupling is what forces ADR-013's `events.py` extraction. `security` (L0) is a layer-clean utility used by L3 only.
+Layer exceptions to note: `ws_relay` (L3) reaches into `twilio_webhooks` (L3) for `notify_risk` and `update_call`; `publish_call` now comes from the leaf `events.py` (extracted in PLAN-003 per ADR-013, which removed the `ws_relay` -> `dashboard_api` sibling edge and lets `twilio_webhooks` publish without a cycle). `security` (L0) is a layer-clean utility used by L3 only.
 
 ## 3. Caching / State Architecture
 
@@ -166,7 +167,7 @@ STRIDE-lite per boundary. Only boundaries that exist in the code are listed. S/T
 
 | Boundary | What crosses it (source ref) | Threats | Mitigation |
 |----------|------------------------------|---------|------------|
-| Twilio HTTP webhooks (`/twilio/voice`, `/status`, `/sms`) | Form-encoded POST, `X-Twilio-Signature` (`security.py:41-49`, router dependency `twilio_webhooks.py:15`) | S, T, E | HMAC check over `PUBLIC_BASE_URL` + raw path + query + fields; forwarded headers ignored; fail-closed if `TWILIO_AUTH_TOKEN` unset (`security.py:34-38`); 415 on wrong content type. ADR-010, NFR-001, US-002. |
+| Twilio HTTP webhooks (`/twilio/voice`, `/status`, `/sms`) | Form-encoded POST, `X-Twilio-Signature` (`security.py:41-49`, router dependency `twilio_webhooks.py:15`) | S, T, E | HMAC check over `PUBLIC_BASE_URL` + raw path + query + fields; forwarded headers ignored; fail-closed if `TWILIO_AUTH_TOKEN` unset (`security.py:34-38`); 415 on wrong content type. ADR-010, NFR-001, US-002. `/status` can now close any known call (PLAN-003); controls: HMAC, exact terminal-status match, no state created for unknown SIDs, close-only effect. Replay of a signed callback is an accepted risk. |
 | Twilio WebSocket `/ws/relay` | Upgrade signature, JSON frames (`security.py:52-61`, `ws_relay.py:133,145-249`) | S, T, D | Signature checked before `accept`; setup frame within 15 s, strict type checks, 1008 on malformed frames; one reader task. Frame size and prompt length are unbounded in app code: ACCEPTED RISK until NFR-004 item 7 (PLANNED, ADR-016), because only Twilio-signed peers reach the socket. |
 | Caller speech (untrusted text) | `voicePrompt` into history, classifier, SMS, SSE (`ws_relay.py:264-275`) | T, I, E | Caller text has no authority: no LLM tools, routing only from code (ADR-001, `personas.py:13-20`); `redact()` before LLM history, SMS and SSE (`ws_relay.py:273`, `twilio_webhooks.py:75`, `dashboard_api.py:36,40`; ADR-011, NFR-002). The classifier receives only redacted turns (`ws_relay.py:268-269`; ADR-015, NFR-002 item 6, implemented in PLAN-002), so raw PII no longer reaches Anthropic. |
 | Classifier LLM (Anthropic, outbound) | Caller turns out; structured signals in (`classifier.py:66-90`) | T, I, E, D | Strict Pydantic schema (`extra="forbid"`), exact-substring quote verification, policy and turn match, weights in code (ADR-004, ADR-005, US-004); 8 s timeout, `max_retries=0`, failure leaves the turn unassessed so approval is blocked (`ws_relay.py:119-121`, NFR-003). Quote verifies words, not category choice: ACCEPTED RISK, caregiver is the final authority. |
@@ -190,6 +191,6 @@ STRIDE-lite per boundary. Only boundaries that exist in the code are listed. S/T
 
 ## 7. Decision Notes
 
-ADR-001..ADR-011 record decisions already in the code (retroactive). ADR-012..ADR-018 are ACCEPTED (user sign-off 2026-12-11); only ADR-012 is implemented so far (PLAN-001), ADR-013..018 are still planned.
+ADR-001..ADR-011 record decisions already in the code (retroactive). ADR-012..ADR-018 are ACCEPTED (user sign-off 2026-12-11); ADR-012 (PLAN-001) and ADR-013 (PLAN-003) are implemented so far; ADR-014..018 are still planned.
 
 **ADR-012 (FR-015 disconnect) is decided as Option B, a relay-local timer, and is implemented in PLAN-001.** `DISCONNECT_DELAY_SECONDS` defaults to 45 (valid 5-300; invalid values raise). Rose can only be started from the dashboard and only in CONTAINMENT, so the delay is the caregiver's window. A reattach or Rose off arms a fresh delay. `close_message` has an `unless_rose` guard for the disconnect path only; Rose expiry always closes. `end_call` is shared by Rose expiry and the disconnect, awaits alert tasks (bounded by `ALERT_WAIT_SECONDS=5`) before `close_message`, and wraps `update_call` in try/except. The trade-off accepted with Option B is no dashboard countdown and a delay that resets on each reconnect.

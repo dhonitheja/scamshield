@@ -34,7 +34,7 @@ sdlc:
         design_reviewer: { status: "completed" }
     develop:
       status: "completed"
-      evidence: "code-reviewer VERDICT: PASS 2026-12-12 (PLAN-002 impl + new-reqs review); 84/84 tests"
+      evidence: "code-reviewer VERDICT: PASS 2026-12-12 (PLAN-003 impl + new-reqs attempt 2); 110/110 tests"
       agents:
         architect_planner: { status: "completed" }
         code_author: { status: "completed" }
@@ -43,7 +43,7 @@ sdlc:
         architect_clarifier: { status: "completed" }
         code_reviewer: { status: "completed" }
         reqs_sync: { status: "completed" }
-      plans: ["PLAN-001", "PLAN-002"]
+      plans: ["PLAN-001", "PLAN-002", "PLAN-003"]
     verify:
       status: "pending"
       agents:
@@ -71,7 +71,7 @@ sdlc:
     nonfunctional: 8
     user_stories: 20
   runtime:
-    active_plan: "PLAN-002"
+    active_plan: "PLAN-003"
     gate_log:
       - "2026-12-11 prepare prepare-gate PASS -- CLAUDE.md has commands+architecture; Rose 600s cap verified state_machine.py:112"
       - "2026-12-11 define requirement-reviewer FAIL -- 6/7 checks failed: inventory, anchors, US test traceability, FR->US xref, config ACs, NFR SHALL language"
@@ -87,3 +87,6 @@ sdlc:
       - "2026-12-12 develop code-reviewer PASS -- new-reqs review attempt 3 PASS, 73/73"
       - "2026-12-12 develop code-reviewer PASS -- PLAN-002 approved 84/84"
       - "2026-12-12 develop code-reviewer PASS -- PLAN-002 new-reqs review PASS"
+      - "2026-12-12 develop code-reviewer PASS -- PLAN-003 approved 109/109"
+      - "2026-12-12 develop code-reviewer FAIL -- PLAN-003 new-reqs: ARCHITECTURE.md:20 no-op sentence; count 109->110 (already fixed)"
+      - "2026-12-12 develop code-reviewer PASS -- PLAN-003 new-reqs attempt 2 PASS, 110/110"

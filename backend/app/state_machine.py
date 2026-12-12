@@ -236,13 +236,18 @@ class CallStateMachine:
         return await self._update(call_sid, claim)
 
     async def close_message(self, call_sid: str, *, relay_id: str | None = None,
-                            unless_rose: bool = False) -> CallSnapshot:
+                            unless_rose: bool = False, external: bool = False) -> CallSnapshot | None:
+        """`external=True`: Twilio reported the call over; returns None if it was already closed."""
         def close(s, digest, pipe, key):
             if relay_id is not None and s.relay_id != relay_id:
                 return s
             # Checked inside the transaction so a caregiver turning Rose on wins the race.
             if unless_rose and s.rose_active and time.time() < s.rose_deadline:
                 return s
+            if external:
+                if s.state == CallState.MESSAGE_CLOSED:
+                    return None  # already closed: whoever closed it owns the dashboard event
+                s.relay_id = None  # live relay exits on its next poll; its finally then skips publishing
             pipe.delete(key)
             s.state = CallState.MESSAGE_CLOSED
             s.rose_deadline = None

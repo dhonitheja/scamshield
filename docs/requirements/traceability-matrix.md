@@ -19,7 +19,7 @@ Generated from requirement front matter. Regenerate after editing any FR/NFR/US.
 | [FR-011](functional/FR-011-rose-containment.md) | Time-bounded Grandma Rose containment | implemented | US-011, US-013 | backend/app/personas.py, backend/app/state_machine.py, backend/app/ws_relay.py | tests/test_adversarial.py, tests/test_dashboard_api.py, tests/test_rose_mode.py |
 | [FR-012](functional/FR-012-dashboard-api.md) | Authenticated SSE event stream and single-use action endpoints | implemented | US-012, US-013, US-014, US-017 | backend/app/dashboard_api.py, backend/app/security.py | tests/test_adversarial.py, tests/test_dashboard_api.py |
 | [FR-013](functional/FR-013-dashboard-ui.md) | Next.js caregiver dashboard | implemented | US-012, US-013 | dashboard/app/page.js, dashboard/next.config.mjs | none |
-| [FR-014](functional/FR-014-status-callback.md) | Twilio call status callback reconciles call state | planned | US-018 | backend/app/twilio_webhooks.py | tests/test_ws_relay.py |
+| [FR-014](functional/FR-014-status-callback.md) | Twilio call status callback reconciles call state | implemented | US-018 | backend/app/events.py, backend/app/state_machine.py, backend/app/twilio_webhooks.py | tests/test_state_machine.py, tests/test_status_callback.py |
 | [FR-015](functional/FR-015-high-risk-disconnect.md) | High-risk calls are disconnected automatically | implemented | US-020 | backend/app/state_machine.py (close_message), backend/app/ws_relay.py (disconnect_delay, ALERT_WAIT_SECONDS, end_call, arming rule, finally) | tests/test_disconnect.py, tests/test_state_machine.py |
 
 ## Non-functional requirements
@@ -32,7 +32,7 @@ Generated from requirement front matter. Regenerate after editing any FR/NFR/US.
 | [NFR-004](nonfunctional/NFR-004-resource-bounds.md) | Resource bounds: Redis lifecycle, state TTL, bounded history and input | quality | partial | US-018, US-019 | tests/test_state_machine.py |
 | [NFR-005](nonfunctional/NFR-005-latency.md) | Latency: streamed, verified-before-speak replies | quality | planned | US-003, US-010 | tests/test_ws_relay.py |
 | [NFR-006](nonfunctional/NFR-006-observability.md) | Observability: structured logs and health endpoint | quality | planned | US-019 | none |
-| [NFR-007](nonfunctional/NFR-007-maintainability.md) | Maintainability: tests, current docs, lint and CI | quality | partial | US-019 | tests/test_adversarial.py, tests/test_classifier.py, tests/test_dashboard_api.py, tests/test_rose_mode.py, tests/test_state_machine.py, tests/test_twilio_webhooks.py, tests/test_ws_relay.py |
+| [NFR-007](nonfunctional/NFR-007-maintainability.md) | Maintainability: tests, current docs, lint and CI | quality | partial | US-019 | tests/test_adversarial.py, tests/test_classifier.py, tests/test_dashboard_api.py, tests/test_disconnect.py, tests/test_rose_mode.py, tests/test_state_machine.py, tests/test_status_callback.py, tests/test_twilio_webhooks.py, tests/test_ws_relay.py |
 | [NFR-008](nonfunctional/NFR-008-portability.md) | Portability: runtime and dependency matrix | quality | partial | US-012, US-019 | tests/test_state_machine.py |
 
 ## User stories
@@ -56,7 +56,7 @@ Generated from requirement front matter. Regenerate after editing any FR/NFR/US.
 | [US-015](user-stories/US-015-fail-closed-on-silence-and-timeouts.md) | Calls degrade safely on silence and timeouts | senior living alone | implemented | FR-002, FR-003 | NFR-003 |
 | [US-016](user-stories/US-016-reconnect-supersedes-old-session.md) | Reconnected relay supersedes the old session | operator/deployer | implemented | FR-006, FR-002 | none |
 | [US-017](user-stories/US-017-redact-sensitive-data-everywhere.md) | Sensitive data is redacted on every output path | senior living alone | partial | FR-008, FR-012 | NFR-002 |
-| [US-018](user-stories/US-018-reconcile-call-status-callback.md) | Reconcile call state from Twilio status callbacks | operator/deployer | planned | FR-014 | NFR-004 |
+| [US-018](user-stories/US-018-reconcile-call-status-callback.md) | Reconcile call state from Twilio status callbacks | operator/deployer | implemented | FR-014 | NFR-004 |
 | [US-019](user-stories/US-019-operate-bounded-observable-service.md) | Operate a bounded, observable service | operator/deployer | planned | FR-006 | NFR-004, NFR-006, NFR-007, NFR-008 |
 | [US-020](user-stories/US-020-high-risk-caller-disconnected.md) | High-risk callers are disconnected automatically | family caregiver | implemented | FR-015 | NFR-001, NFR-003 |
 

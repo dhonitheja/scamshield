@@ -14,7 +14,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from redis.exceptions import RedisError
 
 from .classifier import classify_turn, verify
-from .dashboard_api import publish_call
+from .events import publish_call
 from .personas import GREETING, ROSE_PROMPT, SCREENER_PROMPT
 from .twilio_webhooks import notify_risk, update_call
 from .security import redact, valid_ws_signature

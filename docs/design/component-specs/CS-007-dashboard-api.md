@@ -42,7 +42,7 @@ Cursor-resumed blocking stream read; heartbeat on timeout.
 CS-004 (machine), CS-006 (`transfer_call`, `hangup_call`), CS-002. `publish_call` is imported by CS-005 (`ws_relay.py:17`).
 
 ## Planned changes
-1. **`events.py` (FR-014, ADR-013).** New module with `STREAM` and `publish_call`, importing only `security.redact` and the snapshot type (no import of `twilio_webhooks`/`dashboard_api`), which breaks the cycle `dashboard_api -> twilio_webhooks -> dashboard_api`. `dashboard_api.py` keeps `from .events import STREAM, publish_call` so existing `dashboard_api.STREAM` and `publish_call` references (tests, CS-005) still resolve; `stream_events` stays in `dashboard_api`. CS-005 and CS-006 import from `events`.
+1. **`events.py` (FR-014, ADR-013; done in PLAN-003).** New module with `STREAM` and `publish_call`, importing only `security.redact` (no import of `twilio_webhooks`/`dashboard_api`), which breaks the cycle `dashboard_api -> twilio_webhooks -> dashboard_api`. `dashboard_api.py` keeps `from .events import STREAM, publish_call` so existing `dashboard_api.STREAM` and `publish_call` references (tests, CS-005) still resolve; `stream_events` stays in `dashboard_api`. CS-005 and CS-006 import from `events`.
 2. **Shared client (ADR-016).** `get_machine` stops closing a shared client: `await machine.aclose()` (CS-004 item 3). SSE uses a dedicated client (or `socket_timeout` of at least 16 s) because `xread block=15000` would otherwise time out.
 3. **Error mapping (ADR-014/016).** `call_errors` adds `StateContention` to 503, and `TwilioRestException` or a wrapped `TwilioError` from `transfer_call` to 502 (credential already consumed; documented). Hangup keeps closing state before the REST call (fail closed); retried twice in CS-006.
 4. **FR-015/FR-011 interplay.** No change to the `rose` handler: under the chosen Option B the relay's control poll sees `rose_active` in the persisted state and clears or re-arms its own disconnect deadline (CS-005 item 1). The handler still only calls `set_rose` and publishes.
@@ -55,6 +55,6 @@ CS-004 (machine), CS-006 (`transfer_call`, `hangup_call`), CS-002. `publish_call
 | FR-012 | `dashboard_api.py:17-126` |
 | FR-010 | `:110-123` |
 | FR-011 control | `:126-132` |
-| FR-014 publish (planned) | change 1 |
+| FR-014 publish (implemented, PLAN-003) | change 1 |
 | NFR-002.2/.4 | `:29-42` |
 | NFR-004.1 | `:42` (`maxlen=2000`) |

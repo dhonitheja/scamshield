@@ -50,7 +50,7 @@ Called by CS-005 (per-socket lifecycle and poll), CS-006 (alerts, transfer, hang
 5. **`close_message(..., unless_rose: bool = False)` (ADR-012; implemented, PLAN-001).** Inside `close` (`:239`), `if unless_rose and s.rose_active and time.time() < s.rose_deadline: return s` before any mutation. `rose_active` alone is not enough: it is `rose_deadline is not None` (`:41-42`) and stays true after the deadline passes, so the guard must also compare the clock. A Rose that has expired therefore never blocks the close, and Rose expiry always closes. The skip decides the TOCTOU between the relay deciding to disconnect and the caregiver turning Rose on under the WATCH. Callers detect the skip by checking `snapshot.state != MESSAGE_CLOSED`.
 6. **`disconnect_at` (ADR-012 option A): REJECTED, does not apply.** Option B (relay-local timer, CS-005 item 1) was chosen at Design sign-off on 2026-12-11, so FR-015 adds no `CallSnapshot` field.
 7. **`release_alert(call_sid, band)` (ADR-014, NFR-003.7).** Clears `review_alert_claimed` or `urgent_alert_claimed` when delivery failed before send, unless the call is closed. Idempotent.
-8. **`close_message` for FR-014 (ADR-013).** No signature change: called with `relay_id=None`. An unknown SID raises `KeyError` (no `create`), which CS-006 maps to 204. Returns the snapshot so the caller can compare `state` before/after and skip a duplicate dashboard event.
+8. **`close_message(..., external=True)` for FR-014 (ADR-013; implemented, PLAN-003).** `external=True` closes inside the same `_update` transaction, returns `None` if the call was already closed (so the caller skips a duplicate dashboard event), and clears `relay_id` (detaching a live relay). An unknown SID raises `KeyError` (no `create`), which CS-006 maps to 204. Default behavior is unchanged. This replaces the earlier "no signature change / snapshot-first" design.
 
 ## Traceability
 | Requirement | Evidence |
@@ -60,5 +60,5 @@ Called by CS-005 (per-socket lifecycle and poll), CS-006 (alerts, transfer, hang
 | FR-007 approval | `:187-218` |
 | FR-008 claim | `:220-236` |
 | FR-011 Rose | `:97-120` |
-| FR-014 (planned); FR-015 (implemented, PLAN-001, via item 5 `unless_rose`) | `close_message` `:238`, items 5, 6, 8 above |
+| FR-014 (implemented, PLAN-003, via item 8); FR-015 (implemented, PLAN-001, via item 5 `unless_rose`) | `close_message` `:238`, items 5, 6, 8 above |
 | NFR-004 (items 4, 5, 8 planned) | items 1-4 above |
