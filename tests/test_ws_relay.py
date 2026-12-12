@@ -207,6 +207,13 @@ def test_screening_context_redacts_sensitive_numbers(number):
     assert redact(f"The number is {number}.") == "The number is [redacted]."
 
 
+# US-017 AC-1 / ADR-011: publish_call and notify_risk re-redact already-masked text safely.
+@pytest.mark.parametrize("text", ["code 048279", "4111 1111 1111 1111", "(202) 555-0101", "+1 (202) 555-0101",
+                                  "a.b+c@ex.test", "123-(555) 123-4567", "plain text", "[redacted] 12 [redacted]"])
+def test_redact_is_idempotent(text):
+    assert redact(redact(text)) == redact(text)
+
+
 def test_replaced_relay_cannot_update_or_close_active_call():
     async def scenario():
         machine = CallStateMachine(FakeRedis())

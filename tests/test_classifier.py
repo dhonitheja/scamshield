@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from backend.app import classifier
 from backend.app.classifier import POLICY_VERSION, Category, Classification, Signal, classify_turn, verify
+from backend.app.security import redact
 from backend.app.state_machine import CallStateMachine
 
 
@@ -29,6 +30,9 @@ def test_classifier_verifies_only_nonempty_quotes_in_cited_turn(monkeypatch):
     verified = asyncio.run(classify_turn(2, {1: "Buy a gift   card.", 2: "Please call back."}))
     assert verified == report(2, (Category.PAYMENT, 1, "GIFT card"))
     assert provider.messages.parse.await_args.kwargs["output_format"] is Classification
+    # NFR-002.6 / ADR-015: the prompt explains the redaction marker and echoes the v2 policy.
+    system = provider.messages.parse.await_args.kwargs["system"]
+    assert "[redacted]" in system and POLICY_VERSION in system and "scamshield-v2" in system
 
 
 def test_wrong_policy_stale_envelope_and_unstructured_routing_rejected():
@@ -41,6 +45,23 @@ def test_wrong_policy_stale_envelope_and_unstructured_routing_rejected():
         Classification(**valid.model_dump(), transfer=True)
     with pytest.raises(ValidationError):
         Signal(category="custom", turn_id=2, quote="here")
+
+
+# ADR-015: the policy bump makes any in-flight v1 classifier result fail closed.
+def test_v1_policy_result_rejected():
+    assert POLICY_VERSION == "scamshield-v2"
+    with pytest.raises(ValueError):
+        verify(report(1).model_copy(update={"policy_version": "scamshield-v1"}), 1, {1: "x"})
+    assert verify(report(1), 1, {1: "x"}) == report(1)
+
+
+# NFR-002.6: quotes are verified against the same redacted text the classifier saw.
+def test_verify_against_redacted_turn():
+    turns = {1: redact("my code is 048279")}
+    assert turns == {1: "my code is [redacted]"}
+    result = verify(report(1, (Category.URGENCY, 1, "code is [redacted]"),
+                         (Category.CREDENTIALS, 1, "048279")), 1, turns)
+    assert result == report(1, (Category.URGENCY, 1, "code is [redacted]"))
 
 
 def test_verified_categories_dedup_cap_and_reevaluation():

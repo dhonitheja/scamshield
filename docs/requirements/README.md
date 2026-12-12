@@ -24,5 +24,5 @@ These requirements describe ScamShield 0.2.0 as built. They were taken from the 
 ## Scope decisions at Define sign-off (2026-12-11)
 
 - Added: FR-015 / US-020, which disconnects calls automatically at High risk (70+) unless Rose is active. Implemented in PLAN-001 (Develop run 1).
-- Added: NFR-002 item 6. The classifier receives redacted caller turns, and quotes are verified against that redacted text. Planned.
+- Added: NFR-002 item 6. The classifier receives redacted caller turns, and quotes are verified against that redacted text. Implemented in PLAN-002 (Develop run 2).
 - Out of scope: Low-band message capture, and an LLM-driven clarify mode for the Medium band (the fixed clarify sentence stays).

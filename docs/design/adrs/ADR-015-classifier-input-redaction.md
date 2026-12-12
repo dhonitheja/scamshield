@@ -10,7 +10,7 @@ supersedes: []
 superseded_by: ""
 satisfies_nfr: ["NFR-002"]
 focus_track: "security"
-evidence: "partial"
+evidence: "implemented"
 ---
 
 # ADR-015: Redact once at ingress for classifier input
@@ -20,7 +20,7 @@ Accepted
 (new decision; accepted by the user at the Design sign-off, 2026-12-11)
 
 ## Context
-NFR-002 item 6 (decided at Define) requires that raw digit strings not reach the classifier. Today `caller_turns[turn_id] = prompt` stores the RAW prompt (`ws_relay.py:227`) and the classifier receives it, while history gets `redact(prompt)` (`:231`). `verify` checks quotes against `caller_turns`.
+NFR-002 item 6 (decided at Define) requires that raw digit strings not reach the classifier. Before PLAN-002, `caller_turns[turn_id] = prompt` stored the raw prompt and the classifier received it, while history got `redact(prompt)`. Implemented in PLAN-002: `clean = redact(prompt)` at `ws_relay.py:268`. `verify` checks quotes against `caller_turns`.
 
 ## Decision
 We will redact once at ingress: `caller_turns[turn_id] = redact(prompt)` so classifier, `verify` and `apply_classification` share one string. The classifier prompt will say that `[redacted]` marks masked values. `redact()` is idempotent, so double redaction is safe.

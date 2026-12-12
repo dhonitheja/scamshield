@@ -40,7 +40,7 @@ The loop waits on the reader and (when present) the reply task, with a computed 
 | a. Cancel running reply | `cancel(reply)` `:224` | Barge-in by a new turn. |
 | b. `turn_id = machine.begin_turn(sid, relay_id=relay_id)` | `:225`, `state_machine.py:136-144` | Atomic increment; raises `ValueError` if the relay is superseded or the call closed, which closes the socket with 1008 (`:250-251`). |
 | c. Cancel previous assessment | `cancel(assessment)` `:226` | Stale results would also be dropped by `turn_id` checks. |
-| d. `caller_turns[turn_id] = prompt` | `:227` | RAW text today. PLANNED (ADR-015, NFR-002 item 6): store `redact(prompt)` here so classifier, `verify` and `apply_classification` share one string. |
+| d. `clean = redact(prompt)`; `caller_turns[turn_id] = clean` | `:268-269` | Redacted at ingress (ADR-015, NFR-002 item 6, implemented in PLAN-002), so classifier, `verify` and `apply_classification` share one string. |
 | e. Publish user transcript (redacted) | `:228-229`, `dashboard_api.py:29-42` | `XADD` to `scamshield:dashboard:events`, `maxlen=2000`. |
 | f. Start `assess` task | `:230` | See below. |
 | g. Append `redact(prompt)` to history | `:231` | LLM history is always redacted. |
@@ -114,7 +114,7 @@ Caller   Twilio        FastAPI(relay)          Anthropic     Redis            Ca
   |        |<-- text GREETING ----| publish(transcript) -------->| XADD                |
   | speaks |                |                      |            |                      |
   |------->|-- prompt(last) ->| begin_turn -------------------->| turn_id++           |
-  |        |                |  caller_turns[t]=prompt (raw today)|                      |
+  |        |                |  caller_turns[t]=clean (redacted)|                      |
   |        |                |  publish(user, redacted) -------->| XADD                |
   |        |                |  task assess:        |            |                      |
   |        |                |   classify_turn ---->| parse      |                      |

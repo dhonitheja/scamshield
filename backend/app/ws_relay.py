@@ -265,11 +265,12 @@ async def relay(ws: WebSocket) -> None:
                             await cancel(reply)
                             turn_id = await machine.begin_turn(sid, relay_id=relay_id)
                             await cancel(assessment)
-                            caller_turns[turn_id] = prompt
+                            clean = redact(prompt)
+                            caller_turns[turn_id] = clean
                             await publish_call(machine, sid, await machine.snapshot(sid),
-                                               transcript={"role": "user", "text": prompt})
+                                               transcript={"role": "user", "text": clean})
                             assessment = asyncio.create_task(assess(machine, sid, turn_id, caller_turns.copy(), alerts))
-                            session.history.append({"role": "user", "content": redact(prompt)})
+                            session.history.append({"role": "user", "content": clean})
                             context = [turn.copy() for turn in session.history if turn["content"]]
                             session.begin_speech()
                             reply = asyncio.create_task(session.screened_answer(ws, context, assessment))

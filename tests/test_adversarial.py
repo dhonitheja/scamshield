@@ -12,9 +12,10 @@ from fakeredis.aioredis import FakeRedis
 from fastapi.testclient import TestClient
 from twilio.request_validator import RequestValidator
 
-from backend.app import dashboard_api, state_machine, twilio_webhooks, ws_relay
+from backend.app import classifier, dashboard_api, state_machine, twilio_webhooks, ws_relay
 from backend.app.classifier import POLICY_VERSION, Category, Classification, Signal
 from backend.app.main import app
+from backend.app.security import redact
 from backend.app.state_machine import CallState, CallStateMachine
 
 
@@ -190,16 +191,18 @@ def test_rose_toggle_at_last_second_cannot_extend_live_call(system, monkeypatch)
     system.update.assert_called_once_with(SID, status="completed")
 
 
+# NFR-002.6 / US-017 AC-1: the classifier sees only masked turns, and a quote of masked text still verifies.
 def test_private_caller_data_redacted_through_relay_alert_and_replay(system, monkeypatch):
     private = ["123-45-6789", "4111 1111 1111 1111", "048279", "98765432101", "caller@example.test"]
     text = " / ".join(private)
     masked = " / ".join(["[redacted]"] * len(private))
-    contexts = []
+    contexts, seen = [], []
 
     async def classify(turn, turns):
+        seen.append(dict(turns))
         if turn == 1:
             return classification(turn)
-        return classification(turn, (Category.URGENCY, 2, "right now"), (Category.CREDENTIALS, 1, text))
+        return classification(turn, (Category.URGENCY, 2, "right now"), (Category.CREDENTIALS, 1, masked))
 
     async def reply(history):
         contexts.append(history)
@@ -215,6 +218,9 @@ def test_private_caller_data_redacted_through_relay_alert_and_replay(system, mon
         prompt(ws, "right now")
         assert ws.receive_json()["token"] == ws_relay.CLARIFY
     assert contexts[0][-1]["content"] == masked
+    assert [turns[1] for turns in seen] == [masked, masked]
+    for secret in private:
+        assert secret not in json.dumps(seen)
     system.send.assert_called_once()
     sms = system.send.call_args.args[0]
     assert masked in sms
@@ -241,3 +247,37 @@ def test_private_caller_data_redacted_through_relay_alert_and_replay(system, mon
     assert any(s["quote"] == masked for e in events for s in e.get("evidence", []))
     for secret in private:
         assert secret not in repr((stored, events, sms))
+
+
+# NFR-002.6: classify_turn and verify both get {turn: redact(prompt)}; raw quotes no longer verify.
+def test_classifier_and_verify_receive_only_redacted_turns(system, monkeypatch):
+    raw = ["048279", "4111 1111 1111 1111", "(202) 555-0101", "a@b.test"]
+    text = "My code is 048279, card 4111 1111 1111 1111, call (202) 555-0101, mail a@b.test"
+    seen = []
+
+    async def classify(turn, turns):
+        seen.append(dict(turns))
+        return classification(turn, (Category.CREDENTIALS, 1, "048279"), (Category.URGENCY, 1, "code is [redacted]"))
+
+    def spy(result, turn_id, caller_turns):
+        seen.append(dict(caller_turns))
+        return classifier.verify(result, turn_id, caller_turns)
+
+    async def reply(history):
+        yield "Thank you."
+
+    monkeypatch.setattr(ws_relay, "classify_turn", classify)
+    monkeypatch.setattr(ws_relay, "verify", spy)
+    monkeypatch.setattr(ws_relay, "stream_reply", reply)
+    with connect(system.client) as ws:
+        setup(ws, SID)
+        prompt(ws, text)
+        assert ws.receive_json()["token"] == "Thank you."
+        assert ws.receive_json()["last"]
+        snapshot = system.client.portal.call(system.machine.snapshot, SID)
+    assert seen == [{1: redact(text)}, {1: redact(text)}]
+    assert "code is [redacted]" in seen[0][1]
+    for secret in raw:
+        assert secret not in json.dumps(seen)
+    assert snapshot.evidence == {Category.URGENCY.value: 1}
+    assert snapshot.state == CallState.SCREENING

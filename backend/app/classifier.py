@@ -7,7 +7,7 @@ from anthropic import AsyncAnthropic
 from pydantic import BaseModel, ConfigDict, StrictInt
 
 
-POLICY_VERSION = "scamshield-v1"
+POLICY_VERSION = "scamshield-v2"
 
 
 class Category(StrEnum):
@@ -74,6 +74,8 @@ async def classify_turn(turn_id: int, caller_turns: dict[int, str]) -> Classific
         "turn. Include earlier evidence that remains relevant. Omit resolved or unsupported "
         "signals. Report uncertainty separately. Suspicious payments include gift cards, "
         "crypto or wires. Examples of remote access include screen sharing and AnyDesk. "
+        "The text [redacted] marks a value masked for privacy; quote it verbatim when it is "
+        "part of your cited substring, but it is not evidence by itself. "
         f"Echo the latest turn ID and policy version {POLICY_VERSION}."
     )
     async with AsyncAnthropic(max_retries=0, timeout=8.0) as client:

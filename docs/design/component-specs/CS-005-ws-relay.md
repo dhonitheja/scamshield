@@ -30,7 +30,7 @@ One `relay` coroutine per accepted socket (`ws_relay.py:131-268`). It owns one r
 - A reconnect (`attach` with new `relay_id`) supersedes the old socket: the poll sees `snapshot.relay_id != relay_id` and closes (`:163-166`).
 - Silence: one REPROMPT, then `{"type":"end"}` (`:237-245`).
 - Rose deadline is read from persisted state and also bounds the wake time (`:161`, `:167-176`, `:185-186`).
-- Raw prompts exist only in session memory; today `caller_turns[turn_id] = prompt` is raw (`:227`).
+- Only redacted text is stored: `clean = redact(prompt)` (`:268`) feeds `caller_turns`, the transcript event and LLM history (NFR-002.6, PLAN-002).
 
 ## Internal Data Structures
 `Conversation.history: list[{"role","content"}]`, `caller_turns: dict[int,str]`, `alerts: set[Task]`, per-socket `relay_id = uuid4().hex`.
@@ -50,7 +50,7 @@ CS-001/002 (signature), CS-003 (`classify_turn`, `verify`), CS-004 (all transiti
    - **Disarming.** `disconnect_deadline = None` whenever the poll sees Rose active and immediately after any `False` return from `end_call`; a `None` deadline contributes nothing to the wake calculation, so a skipped end can never leave an expired deadline that spins the loop. The next poll re-arms a fresh delay if the call is still contained with Rose off.
    - `close_message` also guarded by `relay_id`, so a stale relay cannot end a call it no longer owns (FR-015.2 AC-2).
 2. **`close_message` `rose` guard.** Uses the new `unless_rose` flag of CS-004; the final `close_message` in `finally` (`:262`) stays unguarded.
-3. **NFR-002 redact at `:227` (ADR-015).** `caller_turns[turn_id] = redact(prompt)`; compute `clean = redact(prompt)` once and reuse at `:231` (`session.history.append`). `publish_call` transcript at `:228` may pass the raw prompt or `clean` (it redacts; idempotent).
+3. **NFR-002 redact at `:268` (ADR-015; implemented in PLAN-002).** `caller_turns[turn_id] = redact(prompt)`; compute `clean = redact(prompt)` once and reused for the `publish_call` transcript (`:271`) and `session.history.append` (`:273`).
 4. **Alert race fix.** In `finally` reorder: `if alerts: await asyncio.wait(alerts, timeout=ALERT_WAIT_SECONDS)` before `machine.close_message` (shipped in PLAN-001). Required by FR-015 AC-2. The bound is interim: `send_sms` runs in a thread that cannot be cancelled, so a hung send is abandoned after 5 s until the ADR-014 SDK timeout (CS-006 change 2) lands.
 5. **NFR-004 bounds (ADR-016).** Cap `caller_turns` and `history` (prune oldest; never drop the latest key, since `verify` requires it to be the max; history keeps a user turn first and never the in-flight `playback` entry). Truncate `prompt` to 1000 chars before storing. Replace `CallStateMachine.from_env()` (`:150`) usage and `machine.redis.aclose()` (`:268`) with `machine.aclose()`. Catch `StateContention` and close 1011.
 6. **NFR-003.7 (ADR-014).** `deliver_alert` (`:100-104`) logs the failure; on a pre-delivery error it calls `machine.release_alert(sid, band)` (CS-004 item 7) so a later turn can retry.
@@ -64,7 +64,7 @@ CS-001/002 (signature), CS-003 (`classify_turn`, `verify`), CS-004 (all transiti
 | FR-006 reconnect | `:150-151`, `:163-166` |
 | FR-011 Rose in loop | `:161-186` |
 | FR-015 (implemented, PLAN-001) | items 1, 2, 4 |
-| NFR-002.6 (planned) | item 3 |
+| NFR-002.6 (implemented, PLAN-002) | item 3 |
 | NFR-003 | `:24-26`, `:70-83` |
 | NFR-004 (planned) | item 5 |
 | NFR-005 | `:34-46`, `:70-83` |

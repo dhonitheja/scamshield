@@ -5,7 +5,7 @@ type: "user-story"
 priority: "P0"
 status: "accepted"
 implementation_status: "partial"
-version: "1.0"
+version: "1.1"
 created: "2026-12-11"
 author: "requirement-author-agent"
 reviewer: "requirement-reviewer-agent"
@@ -19,7 +19,7 @@ epic: "privacy"
 # US-017: Sensitive data is redacted on every output path
 
 ## Story
-As a **senior living alone**, I want **my SSN, card numbers, OTPs, phone numbers and emails never to be stored or forwarded**, so that **a scam attempt does not also become a data leak**. (Planned, NFR-002 item 6: the classifier will receive redacted caller turns. Today it receives raw turns, so this holds for LLM history, SMS, SSE and logs but not yet for the classifier input.)
+As a **senior living alone**, I want **my SSN, card numbers, OTPs, phone numbers and emails never to be stored or forwarded**, so that **a scam attempt does not also become a data leak**. (NFR-002 item 6 is implemented in PLAN-002: the classifier now receives only redacted caller turns, in addition to LLM history, SMS, SSE and logs. Evidence: `tests/test_adversarial.py::test_classifier_and_verify_receive_only_redacted_turns`. Status stays partial because NFR-002 item 4 (stream retention period TBD) and item 7 (names, addresses, spelled-out digits) are still open and the Urgent SMS path is not yet asserted.)
 
 ## Acceptance Criteria
 - [ ] AC-1: Given caller text containing emails, (ddd) ddd-dddd phones or 4+ digit runs with space/dot/dash separators, when it is redacted, then values are masked before LLM history, SMS evidence and SSE.

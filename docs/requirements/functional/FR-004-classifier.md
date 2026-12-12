@@ -45,7 +45,7 @@ Categories SHALL be exactly: authority_impersonation, family_emergency, suspicio
 - AC-2: Case and whitespace differences still verify.
 
 ### FR-004.4: Stale turn and policy rejection
-`verify()` SHALL raise `ValueError` if `caller_turns` is empty, the max turn id differs from the expected turn, `result.turn_id` differs, or `policy_version != "scamshield-v1"`.
+`verify()` SHALL raise `ValueError` if `caller_turns` is empty, the max turn id differs from the expected turn, `result.turn_id` differs, or `policy_version != "scamshield-v2"`.
 
 **Acceptance Criteria:**
 - AC-1: Wrong policy version raises.

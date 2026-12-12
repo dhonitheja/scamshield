@@ -39,7 +39,7 @@ The first message SHALL be a `setup` with a non-empty `callSid` within 15 s; oth
 - AC-3: A later `setup` or an `error` message closes the socket (1008 / 1011 respectively).
 
 ### FR-002.3: Final prompt handling
-For each non-blank `prompt` with `last: true` the server SHALL cancel any in-flight reply, call `begin_turn`, store the raw caller turn, start an assessment task, append the redacted prompt to LLM history, and start a screened reply. Non-final prompts SHALL NOT start a turn.
+For each non-blank `prompt` with `last: true` the server SHALL cancel any in-flight reply, call `begin_turn`, store the redacted caller turn (`redact(prompt)`), start an assessment task, append the redacted prompt to LLM history, and start a screened reply. Non-final prompts SHALL NOT start a turn.
 
 **Acceptance Criteria:**
 - AC-1: Only `last: true` prompts invoke the classifier.

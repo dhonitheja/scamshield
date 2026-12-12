@@ -20,7 +20,7 @@ Status legend: **BUILT** = in the code today; **PLANNED** = specified by a requi
 | Webhooks, relay, classifier, state machine, SMS, transfer, Rose, dashboard API/UI | BUILT (ADR-001..011, retroactive) |
 | FR-014 status callback reconciliation (`twilio_webhooks.py:26-28` is a 204 no-op) | PLANNED (ADR-013) |
 | FR-015 automatic high-risk disconnect | BUILT (ADR-012 Option B, PLAN-001) |
-| NFR-002 item 6 classifier receives redacted turns | PLANNED (ADR-015); today `ws_relay.py:227` stores the raw prompt |
+| NFR-002 item 6 classifier receives redacted turns | IMPLEMENTED in PLAN-002 (ADR-015); `ws_relay.py:268-269` stores `clean = redact(prompt)`, `POLICY_VERSION = "scamshield-v2"` |
 | NFR-003 items 6-7 Twilio REST failure handling, alert loss | PLANNED (ADR-014) |
 | NFR-004 items 4-8 shared Redis client, state TTL, history/prompt bounds, WATCH retry limit | PLANNED (ADR-016) |
 | NFR-006 items 1-2 health endpoint, structured logs | PLANNED (ADR-017); item 3 metrics deferred, not covered by ADR-017 |
@@ -122,7 +122,7 @@ There is no cache and no memoization. All shared state lives in Redis; per-conne
 
 Properties that follow: every public method is one atomic read-modify-write; stale classifier results are dropped inside the transaction (`_apply`, `:170-185`, via `turn_id != s.turn_id or turn_id <= s.assessed_turn`); `snapshot()` is also a write transaction (`:94-95`), so the relay's 0.25 s control poll costs about 4 writes per second per call and contends on WATCH (ADR-016 considers a read-only path).
 
-**In-process state** (per WebSocket, `ws_relay.py:137-143`): `Conversation.history` (redacted, includes the in-flight playback entry), `caller_turns` (raw prompts today, unbounded: NFR-004 item 6, NFR-002 item 6 PLANNED), `alerts` set of fire-and-forget tasks, `relay_id` (uuid4). One `CallStateMachine` and one Redis client per socket (`CallStateMachine.from_env()`, `:150`), and one per HTTP request in `dashboard_api.get_machine` and `twilio_webhooks.sms` (`:114`). A shared client with lifespan is PLANNED (NFR-004 item 4, ADR-016).
+**In-process state** (per WebSocket, `ws_relay.py:137-143`): `Conversation.history` (redacted, includes the in-flight playback entry), `caller_turns` (redacted prompts since PLAN-002, NFR-002 item 6; unbounded: NFR-004 item 6), `alerts` set of fire-and-forget tasks, `relay_id` (uuid4). One `CallStateMachine` and one Redis client per socket (`CallStateMachine.from_env()`, `:150`), and one per HTTP request in `dashboard_api.get_machine` and `twilio_webhooks.sms` (`:114`). A shared client with lifespan is PLANNED (NFR-004 item 4, ADR-016).
 
 ## 4. Concurrency Model
 
@@ -168,7 +168,7 @@ STRIDE-lite per boundary. Only boundaries that exist in the code are listed. S/T
 |----------|------------------------------|---------|------------|
 | Twilio HTTP webhooks (`/twilio/voice`, `/status`, `/sms`) | Form-encoded POST, `X-Twilio-Signature` (`security.py:41-49`, router dependency `twilio_webhooks.py:15`) | S, T, E | HMAC check over `PUBLIC_BASE_URL` + raw path + query + fields; forwarded headers ignored; fail-closed if `TWILIO_AUTH_TOKEN` unset (`security.py:34-38`); 415 on wrong content type. ADR-010, NFR-001, US-002. |
 | Twilio WebSocket `/ws/relay` | Upgrade signature, JSON frames (`security.py:52-61`, `ws_relay.py:133,145-249`) | S, T, D | Signature checked before `accept`; setup frame within 15 s, strict type checks, 1008 on malformed frames; one reader task. Frame size and prompt length are unbounded in app code: ACCEPTED RISK until NFR-004 item 7 (PLANNED, ADR-016), because only Twilio-signed peers reach the socket. |
-| Caller speech (untrusted text) | `voicePrompt` into history, classifier, SMS, SSE (`ws_relay.py:216-234`) | T, I, E | Caller text has no authority: no LLM tools, routing only from code (ADR-001, `personas.py:13-20`); `redact()` before LLM history, SMS and SSE (`ws_relay.py:231`, `twilio_webhooks.py:75`, `dashboard_api.py:36,40`; ADR-011, NFR-002). Gap: classifier receives raw turns (`ws_relay.py:227`), so raw PII reaches Anthropic: PLANNED fix ADR-015, NFR-002 item 6. |
+| Caller speech (untrusted text) | `voicePrompt` into history, classifier, SMS, SSE (`ws_relay.py:264-275`) | T, I, E | Caller text has no authority: no LLM tools, routing only from code (ADR-001, `personas.py:13-20`); `redact()` before LLM history, SMS and SSE (`ws_relay.py:273`, `twilio_webhooks.py:75`, `dashboard_api.py:36,40`; ADR-011, NFR-002). The classifier receives only redacted turns (`ws_relay.py:268-269`; ADR-015, NFR-002 item 6, implemented in PLAN-002), so raw PII no longer reaches Anthropic. |
 | Classifier LLM (Anthropic, outbound) | Caller turns out; structured signals in (`classifier.py:66-90`) | T, I, E, D | Strict Pydantic schema (`extra="forbid"`), exact-substring quote verification, policy and turn match, weights in code (ADR-004, ADR-005, US-004); 8 s timeout, `max_retries=0`, failure leaves the turn unassessed so approval is blocked (`ws_relay.py:119-121`, NFR-003). Quote verifies words, not category choice: ACCEPTED RISK, caregiver is the final authority. |
 | Screener LLM (Anthropic, outbound) | History out; free text to TTS (`ws_relay.py:34-46,70-83`) | T, I, D | No tools, no call control (ADR-001); only used in SCREENING or Rose; `max_tokens=120`, 12 s bound, FALLBACK on failure (ADR-003, NFR-003). Output to TTS is unfiltered: ACCEPTED RISK, prompt forbids requesting credentials and the model cannot act. |
 | Caregiver SMS (inbound) | `From`, `To`, `Body` commands (`twilio_webhooks.py:102-127`) | S, T, R, E | Twilio signature first; exact `From`/`To` match to configured numbers; only `HANGUP <10 hex>` and `APPROVE <10 hex> <token>` accepted (`:110-112`); code is call-bound, TTL'd, digest-keyed; HANGUP is `GETDEL` single-use; approval token redeemed with `authenticated=True` and compared with `hmac.compare_digest` (ADR-006, ADR-007, US-008, US-009). Repudiation: no audit log beyond the dashboard stream, ACCEPTED RISK until NFR-006 (PLANNED, ADR-017). |
@@ -184,7 +184,7 @@ STRIDE-lite per boundary. Only boundaries that exist in the code are listed. S/T
 ### Highest-priority open threats
 
 1. FIXED by PLAN-001: lost Urgent alert on close (race above). Alerts are awaited before `close_message`, bounded by `ALERT_WAIT_SECONDS=5`; the residual risk (a failed send) is tracked under NFR-003 / ADR-014.
-2. Raw caller PII sent to the classifier provider, I, NFR-002 item 6 (ADR-015).
+2. FIXED by PLAN-002: raw caller PII is no longer sent to the classifier provider; turns are redacted at ingress (NFR-002 item 6, ADR-015). Residual risk: regex redaction is heuristic (NFR-002 item 7).
 3. Unbounded `caller_turns`, history and WATCH loop, D, NFR-004 (ADR-016).
 4. FIXED by PLAN-001: high-risk caller no longer stays on the line; FR-015 disconnects after `DISCONNECT_DELAY_SECONDS` (ADR-012). Residual risk (a failed Twilio update or send) is tracked under NFR-003 / ADR-014.
 

@@ -101,10 +101,10 @@ Source: CS/DI frontmatter (`satisfies_fr`, `satisfies_nfr`, `constrained_by_adrs
 - All FR-001..FR-015 appear in section 1 with at least one CS and ADR. All NFR-001..NFR-008 appear in section 2.
 - Gaps and notes:
   - ADR-001 and ADR-008 behavior "contain indefinitely" is superseded by FR-015 (ADR-012 accepted, implemented in PLAN-001).
-  - ADR-011 and ADR-015 interact: until ADR-015 is accepted the classifier receives raw text (`ws_relay.py:227`).
+  - ADR-011 and ADR-015 interact: ADR-015 (implemented in PLAN-002, NFR-002.6) redacts once at ingress (`ws_relay.py:268`), so the classifier receives only redacted text.
   - ADR-012(A) and ADR-016 change `_update`/`CallSnapshot` (new fields need defaults). ADR-014 adds NO CallSnapshot fields (release_alert reuses the *_alert_claimed flags) but also edits state_machine.py; plan all three as one state-machine change.
   - NFR-006 item 3 (metrics) is deferred in ADR-017 (no metrics sink chosen).
   - ADR-013 requires moving `publish_call`/`STREAM` to a neutral module with re-exports.
-  - ADR-012..018 are accepted (2026-12-11); only ADR-012 is implemented so far. ADR-013..018 are still planned.
+  - ADR-012..018 are accepted (2026-12-11); ADR-012 and ADR-015 are implemented so far (PLAN-001, PLAN-002). ADR-013, 014, 016, 017 and 018 are still planned.
   - Former bug (ws_relay finally: close_message before gather(alerts)) is fixed in PLAN-001 (alerts awaited, bounded by ALERT_WAIT_SECONDS=5).
 - ADR status: 18 accepted, 0 proposed, 0 superseded or deprecated.
