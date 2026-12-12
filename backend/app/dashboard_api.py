@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, StrictBool
 from . import twilio_webhooks
 from .events import STREAM, publish_call  # re-exported: tests and older callers use dashboard_api.*
 from .security import require_dashboard
-from .state_machine import CallState, CallStateMachine
+from .state_machine import CallState, CallStateMachine, StateContention
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_dashboard)])
 
@@ -22,7 +22,7 @@ async def get_machine():
     try:
         yield machine
     finally:
-        await machine.redis.aclose()
+        await machine.aclose()
 
 
 async def stream_events(redis, cursor):
@@ -64,6 +64,8 @@ class RoseRequest(BaseModel):
 def call_errors():
     try:
         yield
+    except StateContention:
+        raise HTTPException(503, "Call state busy, retry", headers={"Retry-After": "1"}) from None
     except KeyError:
         raise HTTPException(404, "Unknown call") from None
     except ValueError:

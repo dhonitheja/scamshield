@@ -73,4 +73,4 @@ The model SHALL be `ANTHROPIC_CLASSIFIER_MODEL`, falling back to `ANTHROPIC_MODE
 | FR-004.5 | none (prompt text untested) | classifier.py:70-78 |
 | FR-004.6 | none | classifier.py:81 |
 
-Note: known GAP (see NFR-002): the classifier receives unredacted caller turns.
+Note: the classifier receives only redacted caller turns (NFR-002 item 6, ADR-015, implemented in PLAN-002).

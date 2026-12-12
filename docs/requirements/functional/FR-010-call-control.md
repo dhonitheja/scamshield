@@ -10,7 +10,7 @@ created: "2026-12-11"
 author: "requirement-author-agent"
 reviewer: "requirement-reviewer-agent"
 source_files: ["backend/app/twilio_webhooks.py:55-89", "backend/app/twilio_webhooks.py:136-149"]
-test_files: ["tests/test_twilio_webhooks.py::test_approval_call_binding_single_use_and_fixed_destination", "tests/test_twilio_webhooks.py::test_authenticated_hangup_ignores_optouts_and_replay", "tests/test_dashboard_api.py::test_hangup_bound_and_single_use", "tests/test_twilio_failures.py"]
+test_files: ["tests/test_twilio_webhooks.py::test_approval_call_binding_single_use_and_fixed_destination", "tests/test_twilio_webhooks.py::test_authenticated_hangup_ignores_optouts_and_replay", "tests/test_dashboard_api.py::test_hangup_bound_and_single_use", "tests/test_twilio_failures.py", "tests/test_resource_bounds.py"]
 depends_on: ["FR-006", "FR-007"]
 implements: ["US-008", "US-009", "US-010", "US-013"]
 spec_refs: ["IDEA.md §4 (deterministic call control, LLM never chooses destinations)"]
@@ -42,6 +42,8 @@ Deterministic code executes call control by updating the live Twilio call via RE
 
 **Acceptance Criteria:**
 - AC-1: After hangup the state is MESSAGE_CLOSED and Twilio received `status=completed`.
+- AC-2: If closing the state raises `StateContention` (NFR-004.8), the Twilio hangup is still issued (ending the call is the safe direction) and the dashboard returns 204; `/twilio/status` or the state TTL closes the state later (`test_resource_bounds.py::test_sms_contention_is_fail_safe`).
+- AC-3: Transfer under contention is refused: `approve_transfer` raises before `update_call`, giving 503 on the dashboard and empty TwiML on SMS (`test_resource_bounds.py::test_dashboard_contention_returns_503`).
 
 ### FR-010.4: Non-blocking Twilio client
 Blocking Twilio REST calls SHALL run via `asyncio.to_thread`.
@@ -55,7 +57,7 @@ The Twilio REST client SHALL be built from `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH
 **Acceptance Criteria:**
 - AC-1: A Twilio REST failure (including timeout or unset `TWILIO_ACCOUNT_SID`) on dashboard transfer or hangup returns 502, never 404 or an unhandled 500 (tests/test_twilio_failures.py). The credential stays consumed; a failed hangup leaves the state closed; transfer is attempted once.
 
-Known gap: a missing `SENIOR_PHONE_NUMBER` on the dashboard transfer still returns 500 (nothing consumed; deferred to the ADR-016 run). A failed transfer leaves the state `APPROVED_TRANSFER` with the token consumed.
+Known gap: a missing `SENIOR_PHONE_NUMBER` on the dashboard transfer still returns 500 (nothing consumed; still open: not addressed by PLAN-005). A failed transfer leaves the state `APPROVED_TRANSFER` with the token consumed.
 
 ## Traceability
 | Sub-req | Test file | Source reference |

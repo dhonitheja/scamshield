@@ -10,7 +10,7 @@ created: "2026-12-11"
 author: "requirement-author-agent"
 reviewer: "requirement-reviewer-agent"
 source_files: ["backend/app/twilio_webhooks.py `sms`"]
-test_files: ["tests/test_twilio_webhooks.py::test_authenticated_hangup_ignores_optouts_and_replay", "tests/test_twilio_webhooks.py::test_approval_call_binding_single_use_and_fixed_destination", "tests/test_adversarial.py::test_sms_bursts_and_reserved_commands", "tests/test_twilio_failures.py"]
+test_files: ["tests/test_twilio_webhooks.py::test_authenticated_hangup_ignores_optouts_and_replay", "tests/test_twilio_webhooks.py::test_approval_call_binding_single_use_and_fixed_destination", "tests/test_adversarial.py::test_sms_bursts_and_reserved_commands", "tests/test_twilio_failures.py", "tests/test_resource_bounds.py"]
 depends_on: ["FR-007", "FR-008", "FR-010"]
 implements: ["US-008", "US-009"]
 spec_refs: ["IDEA.md §4 (HANGUP <call-code>, never END/STOP/CANCEL)"]
@@ -57,12 +57,14 @@ APPROVE SHALL look up the call by code (non-consuming `GET`) and call `transfer_
 - AC-1: A valid code+token transfers once; replay and wrong token do nothing.
 
 ### FR-009.6: Uniform response
-All handled requests that pass auth SHALL return 200 with empty TwiML `<Response/>`; `KeyError`, `ValueError`, `RuntimeError` (missing `SENIOR_PHONE_NUMBER`) and `TwilioCallError` (Twilio REST failure after `twilio_call` retries) SHALL be swallowed.
+All handled requests that pass auth SHALL return 200 with empty TwiML `<Response/>`; `KeyError`, `ValueError`, `RuntimeError` (missing `SENIOR_PHONE_NUMBER`) `TwilioCallError` (Twilio REST failure after `twilio_call` retries) and `StateContention` (WATCH retries exhausted, nothing committed; NFR-004.8, PLAN-005) SHALL be swallowed.
 
 **Acceptance Criteria:**
 - AC-1: Valid, invalid, and replayed commands return identical 200 bodies.
 
 A Twilio REST failure returns `<Response/>`; a consumed HANGUP code or approval token stays consumed (ADR-014, `test_sms_hangup_retries_then_closes`, `test_sms_approve_failure_empty_twiml_token_consumed`).
+
+Under `StateContention`, APPROVE never transfers (the code and token digest are untouched, so the caregiver can resend) and HANGUP still issues the Twilio hangup (`test_resource_bounds.py::test_sms_contention_is_fail_safe`).
 
 ## Traceability
 | Sub-req | Test file | Source reference |

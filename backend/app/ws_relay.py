@@ -24,6 +24,19 @@ router = APIRouter()
 SILENCE_SECONDS = 15
 RESPONSE_SECONDS = 12
 CONTROL_POLL_SECONDS = 0.25
+MAX_PROMPT_CHARS = 1000  # ~70 s of continuous speech; bounds stored turn, SSE, SMS quote and LLM input
+MAX_CALLER_TURNS = 20  # classifier input <= 20 x 1000 chars stays inside RESPONSE_SECONDS; evidence persists in state
+MAX_HISTORY_MESSAGES = 40  # 2 x MAX_CALLER_TURNS: one user turn plus one reply per kept turn
+
+
+def clean_prompt(prompt: str) -> str:
+    """Redact, then cap. The raw pre-slice bounds regex work; dropping the token cut at its
+    end keeps a split email/ID from slipping past redact() into the stored turn."""
+    raw = prompt[:2 * MAX_PROMPT_CHARS]
+    if len(prompt) > len(raw) and not raw[-1].isspace():
+        parts = raw.rsplit(None, 1)
+        raw = parts[0] if len(parts) == 2 else ""
+    return redact(raw)[:MAX_PROMPT_CHARS]
 
 
 def disconnect_delay() -> int:
@@ -74,6 +87,14 @@ class Conversation:
             if not spoken:
                 self.history.pop()
             self.playback = None
+
+    def trim(self) -> None:
+        # Oldest first, only past the cap; then restore a user turn first (Anthropic requires it).
+        overflow = len(self.history) - MAX_HISTORY_MESSAGES
+        if overflow > 0:
+            del self.history[:overflow]
+            while self.history[0]["role"] != "user":
+                del self.history[0]
 
     async def speak(self, ws: WebSocket, token: str, last: bool) -> None:
         assert self.playback is not None
@@ -250,7 +271,7 @@ async def relay(ws: WebSocket) -> None:
                         raise ValueError("invalid interrupt")
                     await cancel(reply)
                     reply = None
-                    session.interrupt(spoken)
+                    session.interrupt(spoken[:MAX_PROMPT_CHARS])
                     deadline = loop.time() + SILENCE_SECONDS
                     continue
                 if kind in ("error", "setup"):
@@ -267,12 +288,16 @@ async def relay(ws: WebSocket) -> None:
                             await cancel(reply)
                             turn_id = await machine.begin_turn(sid, relay_id=relay_id)
                             await cancel(assessment)
-                            clean = redact(prompt)
+                            # Redact before truncating so a cut number can't leave an unredacted fragment.
+                            clean = clean_prompt(prompt)
                             caller_turns[turn_id] = clean
+                            while len(caller_turns) > MAX_CALLER_TURNS:
+                                del caller_turns[min(caller_turns)]
                             await publish_call(machine, sid, await machine.snapshot(sid),
                                                transcript={"role": "user", "text": clean})
                             assessment = asyncio.create_task(assess(machine, sid, turn_id, caller_turns.copy(), alerts))
                             session.history.append({"role": "user", "content": clean})
+                            session.trim()
                             context = [turn.copy() for turn in session.history if turn["content"]]
                             session.begin_speech()
                             reply = asyncio.create_task(session.screened_answer(ws, context, assessment))
@@ -305,9 +330,11 @@ async def relay(ws: WebSocket) -> None:
                 # Alerts first: a pending Urgent claim must see a live call, not MESSAGE_CLOSED.
                 if alerts:
                     await asyncio.wait(alerts, timeout=ALERT_WAIT_SECONDS)
-                if attached:
-                    closed = await machine.close_message(sid, relay_id=relay_id)
-                    if closed.relay_id == relay_id:
-                        await publish_call(machine, sid, closed)
+                # StateContention/outage on teardown: /twilio/status and the state TTL reconcile
+                with suppress(RedisError):
+                    if attached:
+                        closed = await machine.close_message(sid, relay_id=relay_id)
+                        if closed.relay_id == relay_id:
+                            await publish_call(machine, sid, closed)
             finally:
-                await machine.redis.aclose()
+                await machine.aclose()

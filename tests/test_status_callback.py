@@ -196,10 +196,9 @@ def test_callback_after_relay_closed_does_not_republish(system):
 def test_terminal_callback_redis_error_returns_500_and_closes_client(monkeypatch):
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://demo.test")
     monkeypatch.setenv("TWILIO_AUTH_TOKEN", "test-secret")
-    machine = SimpleNamespace(close_message=AsyncMock(side_effect=RedisError("down")),
-                              redis=SimpleNamespace(aclose=AsyncMock()))
+    machine = SimpleNamespace(close_message=AsyncMock(side_effect=RedisError("down")), aclose=AsyncMock())
     monkeypatch.setattr(CallStateMachine, "from_env", lambda: machine)
     with TestClient(app, raise_server_exceptions=False) as client:
         assert status(client, SID, "completed").status_code == 500
     machine.close_message.assert_awaited_once_with(SID, external=True)
-    machine.redis.aclose.assert_awaited_once()
+    machine.aclose.assert_awaited_once()  # NFR-004.4: ownership-aware close (PLAN-005)

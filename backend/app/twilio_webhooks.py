@@ -13,7 +13,7 @@ from twilio.rest import Client
 from .config import relay_url
 from .events import publish_call
 from .security import redact, require_twilio_form
-from .state_machine import CallStateMachine
+from .state_machine import CallStateMachine, StateContention
 
 router = APIRouter(prefix="/twilio", dependencies=[Depends(require_twilio_form)])
 TERMINAL_STATUSES = frozenset({"completed", "failed", "busy", "no-answer", "canceled"})
@@ -48,7 +48,7 @@ async def status(request: Request) -> Response:
         except (KeyError, ValueError):
             pass  # Unknown or missing SID: a callback never creates state.
         finally:
-            await machine.redis.aclose()
+            await machine.aclose()
     return Response(status_code=204)
 
 
@@ -144,7 +144,10 @@ async def transfer_call(machine, sid, token):
 
 
 async def hangup_call(machine, sid):
-    await machine.close_message(sid)
+    try:
+        await machine.close_message(sid)
+    except StateContention:
+        pass  # fail-safe: still end the call; /twilio/status (ADR-013) or the state TTL closes the state
     await twilio_call(update_call, sid, status="completed", attempts=2)
 
 
@@ -174,11 +177,11 @@ async def sms(request: Request):
                 await hangup_call(machine, sid)
             else:
                 await transfer_call(machine, sid, parts[2])
-    except (KeyError, ValueError, RuntimeError, TwilioCallError):
+    except (KeyError, ValueError, RuntimeError, TwilioCallError, StateContention):
         # Expired/stale/replayed command, missing SENIOR_PHONE_NUMBER, or Twilio failure
         # (code/token already consumed): uniform empty TwiML.
         pass
     finally:
-        await machine.redis.aclose()
+        await machine.aclose()
     return response
 

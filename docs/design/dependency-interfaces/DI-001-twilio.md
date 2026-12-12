@@ -22,7 +22,7 @@ Telephony, speech relay and SMS. The Python package is used only for `RequestVal
 | Item | Where | Use |
 |---|---|---|
 | `twilio.request_validator.RequestValidator(token).validate(url, params, signature)` | `security.py:34-38` | HMAC-SHA1 check for form webhooks (`params` is the form) and the WS upgrade (`params={}`) |
-| `twilio.rest.Client(sid, token, http_client=TwilioHttpClient(timeout=4))` | `twilio_webhooks.py` `client()` | One new client per REST call, 4 s SDK timeout (PLAN-004); a shared client is ADR-016 |
+| `twilio.rest.Client(sid, token, http_client=TwilioHttpClient(timeout=4))` | `twilio_webhooks.py` `client()` | One new client per REST call, 4 s SDK timeout (PLAN-004); a shared Twilio client is out of scope (ADR-016 / PLAN-005 shared only the Redis client) |
 | `client.messages.create(from_, to, body)` | `:42-44` | Caregiver SMS (Messaging) |
 | `client.calls(sid).update(status="completed")` / `update(twiml=...)` | `:47-48`, `:94`, `:99`, `ws_relay.py:174` | Hangup and transfer (`<Dial>`) via REST |
 | TwiML `<Response><Connect><ConversationRelay url interruptible="speech"/></Connect></Response>` | `:18-23` | Voice webhook response, hand-built |

@@ -19,7 +19,7 @@ Router `prefix="/api"` with `dependencies=[Depends(require_dashboard)]` (`dashbo
 
 ## Public Interface
 - `STREAM = "scamshield:dashboard:events"` (`:18`).
-- `async get_machine()` (`:21`): FastAPI generator dependency; `from_env()` then `redis.aclose()` in `finally`.
+- `async get_machine()` (`:21`): FastAPI generator dependency; `from_env()` then `machine.aclose()` in `finally` (a no-op on the lifespan-owned shared client).
 - `async publish_call(machine, sid, snapshot, *, transcript=None, evidence=None)` (`:29-42`): payload `{callSid, state, turn_id, current_risk, peak_risk, rose_active}` plus redacted `transcript` and evidence quotes; `xadd(..., maxlen=2000)`.
 - `async stream_events(redis, cursor)` (`:45`): `xread(count=64, block=15000)`; yields `: heartbeat` on empty read, else `id/event: call/data` frames.
 - `GET /api/events` (`:59`): `Last-Event-ID` must match `[0-9]{1,19}-[0-9]{1,19}` else 400; `text/event-stream`, `Cache-Control: no-store`, `X-Accel-Buffering: no`.
@@ -43,8 +43,8 @@ CS-004 (machine), CS-006 (`transfer_call`, `hangup_call`), CS-002. `publish_call
 
 ## Planned changes
 1. **`events.py` (FR-014, ADR-013; done in PLAN-003).** New module with `STREAM` and `publish_call`, importing only `security.redact` (no import of `twilio_webhooks`/`dashboard_api`), which breaks the cycle `dashboard_api -> twilio_webhooks -> dashboard_api`. `dashboard_api.py` keeps `from .events import STREAM, publish_call` so existing `dashboard_api.STREAM` and `publish_call` references (tests, CS-005) still resolve; `stream_events` stays in `dashboard_api`. CS-005 and CS-006 import from `events`.
-2. **Shared client (ADR-016).** `get_machine` stops closing a shared client: `await machine.aclose()` (CS-004 item 3). SSE uses a dedicated client (or `socket_timeout` of at least 16 s) because `xread block=15000` would otherwise time out.
-3. **Error mapping (ADR-014/016).** Implemented in PLAN-004: `call_errors` maps `TwilioCallError` to 502 "Twilio call update failed" for transfer (credential already consumed) and hangup (state already closed; retried twice in CS-006). Still planned (ADR-016): `StateContention` to 503. A missing `SENIOR_PHONE_NUMBER` on transfer still surfaces as 500 (out of scope).
+2. **Shared client (ADR-016; implemented, PLAN-005).** `get_machine` calls `await machine.aclose()` (CS-004 item 3). SSE shares the pool (no dedicated client): `socket_timeout` is unset (redis-py default `None`), so `xread block=15000` is safe, and each open stream holds one pooled connection.
+3. **Error mapping (ADR-014/016).** Implemented in PLAN-004: `call_errors` maps `TwilioCallError` to 502 "Twilio call update failed" for transfer (credential already consumed) and hangup (state already closed; retried twice in CS-006). Implemented in PLAN-005: `StateContention` to 503 "Call state busy, retry" with `Retry-After: 1` (nothing committed). A hangup under contention does not reach this mapping: `hangup_call` swallows it, still sends the Twilio hangup and the dashboard returns 204. A missing `SENIOR_PHONE_NUMBER` on transfer still surfaces as 500 (out of scope).
 4. **FR-015/FR-011 interplay.** No change to the `rose` handler: under the chosen Option B the relay's control poll sees `rose_active` in the persisted state and clears or re-arms its own disconnect deadline (CS-005 item 1). The handler still only calls `set_rose` and publishes.
 5. **NFR-006.** Log `event=dashboard_action` with `action` and `call_ref`; never the token.
 6. **NFR-002.4.** Stream retention (no TTL) is an open decision; the cap stays `maxlen=2000` (approximate).
@@ -58,3 +58,4 @@ CS-004 (machine), CS-006 (`transfer_call`, `hangup_call`), CS-002. `publish_call
 | FR-014 publish (implemented, PLAN-003) | change 1 |
 | NFR-002.2/.4 | `:29-42` |
 | NFR-004.1 | `:42` (`maxlen=2000`) |
+| NFR-004.4/.8 (implemented, PLAN-005) | changes 2, 3; `tests/test_resource_bounds.py::test_dashboard_contention_returns_503` |

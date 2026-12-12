@@ -1,11 +1,21 @@
 import asyncio
+import hashlib
+import os
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fakeredis.aioredis import FakeRedis
+from redis.asyncio.client import Pipeline
+from redis.exceptions import RedisError, WatchError
 
 from backend.app import state_machine
+from backend.app.classifier import Category
 from backend.app.state_machine import CallState, CallStateMachine
+from test_adversarial import classification
 
 
 async def assess(machine, score, *, sid="A", new_risk=False):
@@ -215,5 +225,169 @@ def test_release_alert_reclaims_and_skips_closed_calls():
             await machine.release_alert("missing", "Review")
         with pytest.raises(KeyError):
             await machine.snapshot("missing")  # no state was created
+
+    asyncio.run(scenario())
+
+
+def state_keys(sid):
+    tag = hashlib.sha256(sid.encode()).hexdigest()
+    return f"scamshield:{{{tag}}}:state", f"scamshield:{{{tag}}}:approval"
+
+
+def watch_failures(monkeypatch, n=None, ceiling=1000):
+    """Make every _update transaction lose WATCH (n=None) or lose it n times, then commit for real.
+
+    Only _update uses pipelines, so plain commands are unaffected. The ceiling turns an unbounded retry loop
+    into a fast failure instead of a hang. Jitter is zeroed (raising=False: lands with the code).
+    """
+    original = Pipeline.execute
+    calls = []
+
+    async def execute(self, *args, **kwargs):
+        calls.append(1)
+        if len(calls) > ceiling:
+            raise AssertionError("unbounded WATCH retry loop")
+        if n is None or len(calls) <= n:
+            raise WatchError("contended")
+        return await original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Pipeline, "execute", execute)
+    monkeypatch.setattr(state_machine, "random", SimpleNamespace(uniform=lambda a, b: 0), raising=False)
+    return calls
+
+
+# NFR-004.5 / US-019 AC-2 (ADR-016): every state write sets the TTL and refreshes it (the read path too); the
+# module global is read at call time; the approval TTL stays token_ttl; an expired state key is an unknown call.
+def test_state_ttl_set_and_refreshed_on_every_write(monkeypatch):
+    async def scenario():
+        machine = CallStateMachine(FakeRedis())
+        key, token_key = state_keys("A")
+        await machine.start("A")
+        assert 86400 - 5 < await machine.redis.ttl(key) <= 86400
+        await machine.redis.expire(key, 5)
+        await machine.snapshot("A")
+        assert 86400 - 5 < await machine.redis.ttl(key) <= 86400
+        monkeypatch.setattr(state_machine, "CALL_STATE_TTL_SECONDS", 700, raising=False)
+        await machine.snapshot("A")
+        assert 600 < await machine.redis.ttl(key) <= 700
+        await assess(machine, 0)
+        await machine.issue_approval("A")
+        assert 0 < await machine.redis.ttl(token_key) <= machine.token_ttl
+        await machine.redis.delete(key)  # simulated expiry
+        with pytest.raises(KeyError):
+            await machine.snapshot("A")
+        assert await machine.redis.exists(key) == 0  # a read never recreates state
+
+    asyncio.run(scenario())
+
+
+# NFR-004.5 (ADR-008/016): CALL_STATE_TTL_SECONDS defaults to 86400 and must be an integer > 600 (outlives the
+# Rose budget); invalid values raise, never silently fall back to "never expire".
+def test_call_state_ttl_env_bounds(monkeypatch):
+    monkeypatch.delenv("CALL_STATE_TTL_SECONDS", raising=False)
+    assert state_machine.call_state_ttl() == 86400
+    monkeypatch.setenv("CALL_STATE_TTL_SECONDS", "601")
+    assert state_machine.call_state_ttl() == 601
+    for value in ("600", "0", "-5", "abc", ""):
+        monkeypatch.setenv("CALL_STATE_TTL_SECONDS", value)
+        with pytest.raises(ValueError):
+            state_machine.call_state_ttl()
+
+
+# NFR-004.5: an invalid CALL_STATE_TTL_SECONDS fails at import (fail-fast, like DISCONNECT_DELAY_SECONDS).
+def test_invalid_call_state_ttl_fails_at_import():
+    root = Path(__file__).resolve().parents[1]
+    for value, ok in (("600", False), ("abc", False), ("601", True)):
+        env = {**os.environ, "CALL_STATE_TTL_SECONDS": value}
+        result = subprocess.run([sys.executable, "-c", "import backend.app.state_machine"], cwd=root, env=env,
+                                capture_output=True, text=True, timeout=60)
+        assert (result.returncode == 0) is ok, (value, result.stderr[-500:])
+        if not ok:
+            assert "ValueError" in result.stderr
+
+
+# NFR-004.8 / US-019 AC-2, FR-006 (ADR-002/016): WatchError exhaustion stops after exactly MAX_WATCH_RETRIES and
+# raises StateContention (a RedisError, so the relay's 1011 path catches it); nothing is committed.
+def test_watch_retries_bounded_then_state_contention(monkeypatch):
+    async def scenario():
+        machine = CallStateMachine(FakeRedis())
+        key, token_key = state_keys("A")
+        await machine.start("A")
+        await assess(machine, 0)
+        before = await machine.redis.get(key)
+        calls = watch_failures(monkeypatch)
+        with pytest.raises(state_machine.StateContention) as raised:
+            await machine.snapshot("A")
+        assert isinstance(raised.value, RedisError)
+        assert "A" not in str(raised.value).split()  # message carries no SID
+        assert len(calls) == state_machine.MAX_WATCH_RETRIES == 10
+        assert await machine.redis.get(key) == before
+        with pytest.raises(state_machine.StateContention):
+            await machine.issue_approval("A")
+        assert len(calls) == 20
+        assert await machine.redis.exists(token_key) == 0
+        assert await machine.redis.get(key) == before
+
+    asyncio.run(scenario())
+
+
+# NFR-004.8 boundary: losing WATCH 9 times still commits on the 10th (last allowed) attempt.
+def test_watch_retry_recovers_before_limit(monkeypatch):
+    async def scenario():
+        machine = CallStateMachine(FakeRedis())
+        await machine.start("A")
+        calls = watch_failures(monkeypatch, n=9)
+        assert await machine.begin_turn("A") == 1
+        assert len(calls) == 10
+        monkeypatch.undo()
+        assert (await machine.snapshot("A")).turn_id == 1
+
+    asyncio.run(scenario())
+
+
+# NFR-004.4 / US-019 AC-1 (ADR-016): a machine closes only a client it owns; from_env shares the lifespan client
+# without ownership, and falls back to an owned connect() client outside the app.
+def test_client_ownership(monkeypatch):
+    owned = FakeRedis()
+    owned.aclose = AsyncMock()
+    machine = CallStateMachine(owned)
+    assert machine.owns_client is True
+    asyncio.run(machine.aclose())
+    owned.aclose.assert_awaited_once()
+
+    shared = FakeRedis()
+    shared.aclose = AsyncMock()
+    asyncio.run(CallStateMachine(shared, owns_client=False).aclose())
+    monkeypatch.setattr(state_machine, "shared_redis", shared, raising=False)
+    machine = CallStateMachine.from_env()
+    assert machine.redis is shared and machine.owns_client is False
+    asyncio.run(machine.aclose())
+    shared.aclose.assert_not_awaited()
+
+    sentinel = FakeRedis()
+    monkeypatch.setattr(state_machine, "shared_redis", None)
+    monkeypatch.setattr(state_machine, "connect", lambda: sentinel, raising=False)
+    machine = CallStateMachine.from_env()
+    assert machine.redis is sentinel and machine.owns_client is True
+
+
+# NFR-004.6 / ADR-005: when the relay prunes caller_turns, evidence from turns outside the window is kept and
+# risk never drops (sticky ratchet under pruning).
+def test_pruned_window_keeps_earlier_evidence():
+    async def scenario():
+        machine = CallStateMachine(FakeRedis())
+        await machine.start("A")
+        first = await machine.begin_turn("A")
+        text = "please send gift cards today"
+        result = classification(first, (Category.PAYMENT, first, "send gift cards"))
+        high = await machine.apply_classification("A", result, {first: text})
+        assert high.evidence == {Category.PAYMENT.value: first} and high.current_risk == 30
+        for _ in range(3):
+            await machine.begin_turn("A")
+        latest = await machine.begin_turn("A")
+        later = await machine.apply_classification("A", classification(latest), {latest: "ok thanks"})
+        assert later.assessed_turn == latest
+        assert later.evidence == {Category.PAYMENT.value: first}
+        assert (later.current_risk, later.peak_risk) == (30, 30)
 
     asyncio.run(scenario())

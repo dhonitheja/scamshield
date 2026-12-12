@@ -26,7 +26,7 @@ In `relay` (`ws_relay.py:131-268`):
 
 1. Create `Conversation`, `relay_id = uuid4().hex`, empty `caller_turns` and `alerts` (`:137-143`).
 2. Wait up to 15 s for the first frame; it must be `{"type":"setup","callSid":...}` or the socket closes 1008 (`:145-149`).
-3. `machine = CallStateMachine.from_env()` creates a new Redis client for this socket (`:150`; shared client PLANNED, ADR-016).
+3. `machine = CallStateMachine.from_env()` returns a machine over the lifespan-owned shared Redis client (`owns_client=False`; implemented in PLAN-005, ADR-016).
 4. `machine.attach(sid, relay_id)` (`state_machine.py:122-134`, `create=True`) in one `_update` transaction: reject if `MESSAGE_CLOSED` or `APPROVED_TRANSFER`; if a relay was already attached, bump `turn_id` (supersedes in-flight work); delete the approval key; recompute state with `risk_state()`; store `relay_id`.
 5. Speak `GREETING` (`:153-154`) and `publish_call` a redacted assistant transcript event (`:155`).
 6. Initialize timers: silence deadline 15 s, control poll every 0.25 s (`:156-159`).
@@ -85,7 +85,7 @@ There is no single return value. Results are:
 - **Spoken text** frames `{"type":"text","token":...,"last":...}` accumulated in `Conversation.playback` (`:65-68`) and committed to history; on interrupt the entry is trimmed or dropped (`:58-63`).
 - **Dashboard events**: JSON snapshots with redacted transcript and evidence on the Redis stream, read by `GET /api/events` (`dashboard_api.py:45-65`) using `XREAD` with `Last-Event-ID` cursor and a 15 s heartbeat; the Next.js page consumes it with `fetch` + Bearer (ADR-009).
 - **Caregiver SMS**: risk text, redacted evidence, `HANGUP <code>` and for Review `APPROVE <code> <token>`.
-- **Durable call record**: `CallSnapshot` JSON in Redis (no TTL today, PLANNED in ADR-016).
+- **Durable call record**: `CallSnapshot` JSON in Redis (TTL `CALL_STATE_TTL_SECONDS`, default 86400, refreshed on every write; implemented in PLAN-005, ADR-016).
 
 ## 5. Completion / cleanup
 

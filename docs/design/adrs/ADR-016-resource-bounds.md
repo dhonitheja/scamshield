@@ -9,7 +9,7 @@ author: "adr-author-agent"
 supersedes: []
 superseded_by: ""
 satisfies_nfr: ["NFR-004"]
-evidence: "partial"
+evidence: "implemented"
 ---
 
 # ADR-016: Resource bounds: Redis lifecycle, state TTL, bounded retries and input
@@ -17,6 +17,9 @@ evidence: "partial"
 ## Status
 Accepted
 (new decision; accepted by the user at the Design sign-off, 2026-12-11)
+
+## Implementation
+Implemented in PLAN-005 (Develop run 5): `main.lifespan` creates the shared client (`state_machine.connect()`, `shared_redis`), `CallStateMachine(..., owns_client=)` and `aclose()`; `_update` sets `ex=CALL_STATE_TTL_SECONDS` (86400, integer > 600, invalid fails at import) and retries at most 10 times with jitter before `StateContention(RedisError)` (a `RedisError` rather than the originally sketched `RuntimeError`, so the relay fails closed with no new code and `/twilio/sms` does not confuse it with missing config); dashboard maps it to 503 + `Retry-After: 1`; SMS returns empty TwiML; hangup under contention still ends the call (204); `/twilio/status` returns 500; relay close 1011 with `suppress(RedisError)` on teardown; caps 1000 chars (redact, then truncate) / 20 turns / 40 messages. Read-only `snapshot()` not adopted. Accepted gaps: head-truncation can push a cue past 1000 chars in one utterance (no authority granted); frame size relies on uvicorn's default 16 MiB `--ws-max-size`; no TTL sweep for pre-deploy keys. Tests: `tests/test_resource_bounds.py`, `tests/test_state_machine.py`.
 
 ## Context
 NFR-004 gaps: `CallStateMachine.from_env()` creates a Redis client per WebSocket and per request; state keys have no TTL; `_update` retries without bound; `caller_turns`, history and prompts grow without limit; `snapshot()` is a write transaction polled every 0.25 s.

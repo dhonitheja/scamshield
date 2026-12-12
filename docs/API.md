@@ -78,7 +78,7 @@ Supply `Authorization: Bearer <DASHBOARD_TOKEN>` on every `/api` request, includ
 
 Action credentials are call-bound, single-use and short-lived (120 seconds by default). Transfer requires a completed assessment of the latest caller turn and peak risk below 70. A fresh transfer token replaces the previous one. A hangup credential is specific to that action. Rose takes a JSON boolean and requires an active containment relay. Re-enabling it cannot move the deadline past ten minutes from first activation.
 
-Invalid request bodies return 422. A state lookup for an unknown call returns 404. An unavailable action or invalid, expired or consumed credential returns 409. Hangup first checks its credential, so an unmatched SID/token pair returns 409 before any call lookup.
+Invalid request bodies return 422. A state lookup for an unknown call returns 404. An unavailable action or invalid, expired or consumed credential returns 409. Hangup first checks its credential, so an unmatched SID/token pair returns 409 before any call lookup. If call-state updates keep losing Redis WATCH races (10 attempts, nothing committed), the action returns 503 with `Retry-After: 1`; retry the request. The exception is hangup: it still ends the Twilio call and returns 204, and the call state is closed by the status callback or the state TTL.
 
 For example, to approve a demo transfer from PowerShell, set `$sid` to the selected live call's SID and run the following with the backend accessible on port 8000.
 

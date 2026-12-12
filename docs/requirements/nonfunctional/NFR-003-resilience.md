@@ -12,7 +12,7 @@ created: "2026-12-11"
 author: "requirement-author-agent"
 reviewer: "requirement-reviewer-agent"
 source_files: ["backend/app/ws_relay.py", "backend/app/classifier.py", "backend/app/twilio_webhooks.py"]
-test_files: ["tests/test_ws_relay.py", "tests/test_classifier.py", "tests/test_rose_mode.py", "tests/test_disconnect.py", "tests/test_twilio_failures.py", "tests/test_state_machine.py::test_release_alert_reclaims_and_skips_closed_calls"]
+test_files: ["tests/test_ws_relay.py", "tests/test_classifier.py", "tests/test_rose_mode.py", "tests/test_disconnect.py", "tests/test_twilio_failures.py", "tests/test_resource_bounds.py", "tests/test_state_machine.py::test_release_alert_reclaims_and_skips_closed_calls"]
 verification_method: "test"
 ---
 
@@ -27,6 +27,7 @@ verification_method: "test"
 
 6. Twilio REST failures SHALL be handled without an unhandled 500 (ADR-014, PLAN-004). All REST calls go through one wrapper `twilio_call` (`twilio_webhooks.py`); the SDK client carries a hard HTTP timeout (`TWILIO_TIMEOUT_SECONDS = 4`, a constant, not env). Every failure becomes a typed `TwilioCallError` with a class-only log line (`event=twilio_error`: op, attempt, error class, HTTP status; never SID, number, body or message). Terminal end/hangup gets 2 attempts and the state is closed first and stays closed on failure (fail-closed). Transfer gets 1 attempt (a retry could dial twice) and its credential stays consumed: dashboard returns 502, `/twilio/sms` returns empty TwiML. A failed transfer leaves the state `APPROVED_TRANSFER`; the next caller prompt is rejected and the relay closes. A failed dashboard hangup returns 502 with the state closed. A missing `SENIOR_PHONE_NUMBER` on the dashboard transfer still returns 500 (out of scope, ADR-016 run). Tests: `tests/test_twilio_failures.py`.
 7. An SMS alert SHALL NOT be lost when the send fails before Twilio accepts it: `notify_risk` calls `CallStateMachine.release_alert(sid, band)` (a no-op on a closed call) and re-raises, so a later assessed turn re-sends. A duplicate SMS after an ambiguous timeout is an accepted risk (ADR-014). The separate close-before-claim race is fixed (PLAN-001): alert tasks are awaited before `close_message`, bounded by `ALERT_WAIT_SECONDS=5`. Tests: `tests/test_twilio_failures.py`, `tests/test_state_machine.py::test_release_alert_reclaims_and_skips_closed_calls`.
+8. Call-state contention SHALL fail safe (ADR-016, PLAN-005, NFR-004.8): after 10 lost WATCH attempts `StateContention` is raised with nothing committed. The relay closes 1011 (no transfer, no hang), `assess` falls back to FALLBACK, transfer and approval are refused, hangup still ends the call, and `/twilio/status` returns 500. Tests: `tests/test_resource_bounds.py`.
 
 ## Known gaps
 - A Review or Urgent SMS whose send failed is lost if the caller goes silent (or the disconnect fires) before another assessed turn, because release only helps a later turn.

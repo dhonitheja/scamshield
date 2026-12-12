@@ -21,20 +21,20 @@ Sole persistence: call state, approval digests, SMS and hangup codes, and the da
 ## Classes, Methods and Commands Used
 | Item | Where | Notes |
 |---|---|---|
-| `redis.asyncio.Redis.from_url(REDIS_URL)` | `state_machine.py:61` | Default `redis://localhost:6379/0`; currently one client per request or socket |
-| `pipeline(transaction=True)`, `WATCH`, `MGET`, `multi()`, `SET`, `DEL`, `execute()` | `state_machine.py:71-86` | Optimistic transaction over the state and approval keys (ADR-002) |
-| `redis.exceptions.WatchError` | `:12`, `:87` | Retry (to be bounded, ADR-016) |
+| `redis.asyncio.Redis.from_url(REDIS_URL)` | `state_machine.py` `connect` | Default `redis://localhost:6379/0`; one client per process, created by `main.lifespan` via `state_machine.connect()` (PLAN-005); no `socket_timeout`, no `max_connections` |
+| `pipeline(transaction=True)`, `WATCH`, `MGET`, `multi()`, `SET`, `DEL`, `execute()` | `state_machine.py` `_update` | Optimistic transaction over the state and approval keys (ADR-002) |
+| `redis.exceptions.WatchError` | `state_machine.py` `_update` | Retry, bounded at `MAX_WATCH_RETRIES = 10` with jitter, then `StateContention(RedisError)` (PLAN-005, ADR-016) |
 | `SET key digest EX ttl` | `:195` | Approval digest, TTL 1-300 s |
 | `SET key sid NX EX ttl` | `twilio_webhooks.py:70` | SMS code uniqueness |
 | `GET` / `GETDEL` | `:116` | APPROVE reads, HANGUP consumes. **GETDEL needs Redis server >= 6.2**; redis-py needs no special version for it (added in client 4.0) |
 | `SET hangup_key "1" EX ttl`, `DEL` (count as the test) | `dashboard_api.py:105`, `:120` | Single-use hangup credential |
 | `XADD stream {event: json} MAXLEN 2000` | `dashboard_api.py:42` | Approximate trimming; no TTL |
-| `XREAD {stream: cursor} COUNT 64 BLOCK 15000` | `:47` | SSE source; a client `socket_timeout` below about 16 s breaks it |
-| `Redis.aclose()` | `ws_relay.py:268`, `dashboard_api.py:26` | Close; must become ownership-aware (ADR-016) |
+| `XREAD {stream: cursor} COUNT 64 BLOCK 15000` | `:47` | SSE source; shares the pool; one pooled connection per open SSE stream; `socket_timeout` stays unset so the 15 s block is safe |
+| `Redis.aclose()` | `ws_relay.py` `relay`, `dashboard_api.py:26` | Ownership-aware (`CallStateMachine.aclose()` closes only if `owns_client`; the lifespan closes the shared client once). VERIFIED in redis 7.4.1: `from_url` sets `auto_close_connection_pool=True`, so `Redis.aclose()` calls `pool.disconnect(inuse_connections=True)` and kills connections in use by other tasks; closing the shared client per request would break concurrent relays and SSE streams |
 | `PING` (planned) | `/readyz` | 1 s timeout (ADR-017) |
 
 ## Keys
-- `scamshield:{sha256(sid)}:state`: JSON `CallSnapshot`, no TTL today. Planned `EX` refreshed on every write (default 24 h, `CALL_STATE_TTL_SECONDS`, must exceed 600).
+- `scamshield:{sha256(sid)}:state`: JSON `CallSnapshot`, `EX` set and refreshed on every write by `_update` (default 86400 s, `CALL_STATE_TTL_SECONDS`, integer > 600; PLAN-005). No sweep: keys written before the deploy get a TTL on their next write.
 - `scamshield:{sha256(sid)}:approval`: SHA-256 digest of the token, TTL 1-300 s (default 120). The shared `{hash}` tag keeps both keys in one cluster slot.
 - `scamshield:sms:<sha256(code)>`: SID, TTL equal to the approval TTL.
 - `scamshield:hangup:<sha256(sid\0token)>`: "1", TTL.
@@ -44,7 +44,7 @@ Sole persistence: call state, approval digests, SMS and hangup codes, and the da
 Redacted payloads only in the stream. Raw credentials are never stored (digests only). Raw transcripts are never stored. No Redis auth or TLS is configured in code; use credentials and `rediss://` in `REDIS_URL` when not on loopback.
 
 ## Operational notes
-- `snapshot()` is currently a write transaction, so the 0.25 s relay poll generates about 4 writes/s per call that contend on WATCH (planned read-only, ADR-016).
+- `snapshot()` is currently a write transaction, so the 0.25 s relay poll generates about 4 writes/s per call that contend on WATCH and refresh the TTL (read-only `snapshot()` was not adopted in PLAN-005). Contention is bounded by `MAX_WATCH_RETRIES`.
 - `CallSnapshot(**json)` rejects unknown fields: new fields need defaults and a rolling deploy needs old code to tolerate them.
 
 ## Why This Dependency

@@ -27,4 +27,4 @@ We will redact with regexes (4+ digits allowing spaces/dots/dashes, parenthesize
 
 ## Consequences
 - Positive: simple, dependency-free, testable; no raw transcripts at rest.
-- Negative: heuristic (spelled-out digits and unusual formats can pass); the raw prompt was formerly held in `caller_turns` and sent to the classifier; ADR-015 (implemented in PLAN-002) now redacts once at ingress (`ws_relay.py:268`), so only redacted text reaches `caller_turns` and the classifier.
+- Negative: heuristic (spelled-out digits and unusual formats can pass); the raw prompt was formerly held in `caller_turns` and sent to the classifier; ADR-015 (implemented in PLAN-002) now redacts once at ingress (`ws_relay.py` `relay`), so only redacted text reaches `caller_turns` and the classifier.

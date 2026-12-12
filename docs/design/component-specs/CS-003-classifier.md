@@ -43,7 +43,7 @@ Substring grounding of quotes; additive capped scoring. The prompt (`:70-78`) te
 - Called by CS-005 `assess` (`ws_relay.py:107`). `verify` and `risk_score` are also called by CS-004 `apply_classification` (`state_machine.py:153-168`).
 
 ## Planned changes
-- ADR-015 (NFR-002.6, decided at Define): the classifier keeps receiving the `caller_turns` dict it is given; CS-005 stores redacted text at `ws_relay.py:268-269`, so no signature change. Implemented in PLAN-002: the system prompt (`classifier.py:77`) states that `[redacted]` marks masked values, and `POLICY_VERSION` was bumped to `scamshield-v2` (ADR-015, accepted). The bump invalidates in-flight v1 results on a rolling deploy, because `verify` rejects mismatches; they fall back to FALLBACK.
+- ADR-015 (NFR-002.6, decided at Define): the classifier keeps receiving the `caller_turns` dict it is given; CS-005 stores redacted text at `ws_relay.py `relay` (`clean_prompt`)`, so no signature change. Implemented in PLAN-002: the system prompt (`classifier.py:77`) states that `[redacted]` marks masked values, and `POLICY_VERSION` was bumped to `scamshield-v2` (ADR-015, accepted). The bump invalidates in-flight v1 results on a rolling deploy, because `verify` rejects mismatches; they fall back to FALLBACK.
 - NFR-003.4 unchanged: 8 s, no retries.
 - NFR-006: failures stay as exceptions; CS-005 `assess` logs `event=classifier_failed` with `error_class` only.
 
@@ -54,4 +54,4 @@ Substring grounding of quotes; additive capped scoring. The prompt (`:70-78`) te
 | FR-005 | `classifier.py:23`, `:62-63` |
 | FR-003 (input to gated reply) | `classifier.py:49-59` |
 | NFR-003.4 | `classifier.py:79` |
-| NFR-002.6 (implemented, PLAN-002) | via `ws_relay.py:268-269` |
+| NFR-002.6 (implemented, PLAN-002) | via `ws_relay.py `relay` (`clean_prompt`)` |

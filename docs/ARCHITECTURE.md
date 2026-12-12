@@ -32,7 +32,7 @@ Weights are 30 for suspicious payment, 25 each for authority impersonation, fami
 
 ## Caregiver controls and call lifetime
 
-Redis WATCH/MULTI transactions serialize updates to each call snapshot and transfer credential. A reconnect supersedes earlier relay work and invalidates an outstanding approval. Approval issuance puts an eligible call into `AWAITING_APPROVAL`. Redemption checks the SID-bound digest, expiry, current assessed turn and peak risk, then consumes the credential and sets `APPROVED_TRANSFER`. New evidence or increasing risk invalidates an outstanding approval. All transfers dial `SENIOR_PHONE_NUMBER`.
+Redis WATCH/MULTI transactions serialize updates to each call snapshot and transfer credential, retried at most 10 times before failing with a contention error. A reconnect supersedes earlier relay work and invalidates an outstanding approval. Approval issuance puts an eligible call into `AWAITING_APPROVAL`. Redemption checks the SID-bound digest, expiry, current assessed turn and peak risk, then consumes the credential and sets `APPROVED_TRANSFER`. New evidence or increasing risk invalidates an outstanding approval. All transfers dial `SENIOR_PHONE_NUMBER`.
 
 The dashboard authenticates with a bearer token. For transfer or hangup it first requests a single-use action credential for the selected call. SMS commands require a signed form from the configured caregiver number addressed to the configured Twilio number. Every alert includes a short-lived call code for `HANGUP <call-code>`. An eligible Review alert also offers `APPROVE <call-code> <token>`. The default credential lifetime is 120 seconds. END, STOP and CANCEL are never call controls. Alert reservations occur before sending, so a delivery failure that occurs before Twilio accepts the message releases the reservation and a later assessed turn can send again (a duplicate is possible after an ambiguous timeout). An Urgent SMS whose send failed is lost if the caller goes silent before another assessed turn.
 
@@ -41,9 +41,9 @@ Grandma Rose is available only on an active containment relay. The first activat
 ## Transcript and event boundaries
 
 - Twilio handles audio recognition and synthesis. The application requests no recording. Keep recording disabled on the demo number.
-- The relay keeps original caller turns in memory and sends them to the Anthropic classifier for quote matching. It redacts caller text before adding it to the dialogue model's history. Use synthetic details for demos.
+- The relay redacts each caller turn once at ingress (then caps it at 1000 characters). The classifier, quote verification, dialogue history and dashboard all see the same masked text, so raw PII never reaches Anthropic (ADR-015). Use synthetic details for demos.
 - The redactor masks email addresses and numeric patterns such as digit-form OTPs, card numbers, SSNs and phone numbers. It is a pattern filter and does not identify arbitrary names or all forms of personal information.
-- Redis call snapshots store state, counters, evidence categories and cited turn IDs. They have no automatic expiry. Transfer secrets are stored as expiring digests. The separate dashboard stream contains redacted transcript excerpts and evidence quotes, along with the call SID. It uses approximate trimming at 2,000 events across all calls.
+- Redis call snapshots store state, counters, evidence categories and cited turn IDs. They expire after `CALL_STATE_TTL_SECONDS` (default 86400, must exceed 600), refreshed on every write. One Redis client is created at app startup and shared by all requests and sockets. Caller turns are capped at 1000 characters (redacted before truncation), with at most 20 caller turns and 40 dialogue messages kept per call. Transfer secrets are stored as expiring digests. The separate dashboard stream contains redacted transcript excerpts and evidence quotes, along with the call SID. It uses approximate trimming at 2,000 events across all calls.
 - SSE replays retained events after the supplied Redis stream ID. The Next.js client reconnects with its cursor and groups updates by call SID. SMS evidence uses the same redactor before truncation. The stream and alert text describe what the screener heard, not verified caller identity.
 
 ## Run a demo
@@ -55,7 +55,7 @@ Use Python 3.11+, Redis with Streams and GETDEL support, Node.js compatible with
 | FastAPI public endpoint | `PUBLIC_BASE_URL` is the external HTTPS origin with no path. Forward HTTP and WebSocket traffic, preserving path, query and signature header. |
 | Twilio | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, `CAREGIVER_PHONE_NUMBER`, `SENIOR_PHONE_NUMBER`. Use E.164 format for all three numbers. |
 | Anthropic | `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL`. Optional `ANTHROPIC_CLASSIFIER_MODEL` overrides the model for structured evidence extraction. |
-| Redis and controls | `REDIS_URL` defaults to `redis://localhost:6379/0`. Set `DASHBOARD_TOKEN` for caregiver access. `ROSE_DURATION_SECONDS` defaults to 120. `DISCONNECT_DELAY_SECONDS` defaults to 45 (valid 5-300) and sets how long a contained call stays up before the caregiver must enable Rose. A shorter positive duration makes expiry observable during a demo. |
+| Redis and controls | `REDIS_URL` defaults to `redis://localhost:6379/0`. Set `DASHBOARD_TOKEN` for caregiver access. `ROSE_DURATION_SECONDS` defaults to 120. `CALL_STATE_TTL_SECONDS` defaults to 86400 (integer above 600; invalid values fail at startup). `DISCONNECT_DELAY_SECONDS` defaults to 45 (valid 5-300) and sets how long a contained call stays up before the caregiver must enable Rose. A shorter positive duration makes expiry observable during a demo. |
 | Next.js | `BACKEND_ORIGIN` defaults to `http://127.0.0.1:8000`. Next.js forwards same-origin dashboard API requests to FastAPI. |
 
 From the repository root on Windows, use the project interpreter and start the backend with Redis running.

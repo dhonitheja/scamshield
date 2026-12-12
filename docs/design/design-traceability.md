@@ -20,7 +20,7 @@ Source: CS/DI frontmatter (`satisfies_fr`, `satisfies_nfr`, `constrained_by_adrs
 | FR-003 verified reply | CS-003, CS-005 | DI-002 | ADR-003 | ws_relay.py:85-121 |
 | FR-004 classifier | CS-003 | DI-002 | ADR-004 | classifier.py:10, 49-90 |
 | FR-005 risk scoring | CS-003, CS-004 | DI-002 | ADR-005 | classifier.py:23-27, 62-63; state_machine.py |
-| FR-006 call state | CS-004, CS-005 | DI-003 | ADR-002 | state_machine.py:63-88 |
+| FR-006 call state | CS-004, CS-005 | DI-003 | ADR-002 | state_machine.py `_update` |
 | FR-007 transfer approval | CS-004, CS-006 | DI-001, DI-003 | ADR-006 | state_machine.py:187-218 |
 | FR-008 SMS alerts | CS-004, CS-005, CS-006 | DI-001, DI-003 | ADR-007, ADR-014 | twilio_webhooks.py `notify_risk`, `sms` |
 | FR-009 SMS commands | CS-006 | DI-001, DI-003 | ADR-007, ADR-014 | twilio_webhooks.py `sms` |
@@ -38,7 +38,7 @@ Source: CS/DI frontmatter (`satisfies_fr`, `satisfies_nfr`, `constrained_by_adrs
 | NFR-001 security | CS-001..004, CS-006, CS-007, CS-009 | DI-001..005 | ADR-001, 002, 003, 004, 005, 006, 007, 008, 009, 010, 012 |
 | NFR-002 privacy | CS-002, CS-003, CS-005, CS-006, CS-007, CS-009 | DI-003 | ADR-006, 011, 015, 017 |
 | NFR-003 resilience | CS-003, CS-004, CS-005, CS-006 | DI-001, DI-002 | ADR-002, 003, 004, 007, 008, 012, 013, 014 |
-| NFR-004 resource bounds | CS-004, CS-005, CS-007, CS-008 | DI-003, DI-005 | ADR-009, 016 |
+| NFR-004 resource bounds (implemented, PLAN-005) | CS-004, CS-005, CS-006, CS-007, CS-008 | DI-003, DI-005 | ADR-009, 016 |
 | NFR-005 latency | CS-005 | DI-002 | ADR-003 |
 | NFR-006 observability | CS-005, CS-006, CS-008 | - | ADR-017 |
 | NFR-007 maintainability | CS-008 | - | ADR-018 |
@@ -73,7 +73,7 @@ Source: CS/DI frontmatter (`satisfies_fr`, `satisfies_nfr`, `constrained_by_adrs
 | ADR-013 | accepted | NFR-003 | FR-014 |
 | ADR-014 | accepted (implemented, PLAN-004) | NFR-003 | FR-008, 009, 010, 015 |
 | ADR-015 | accepted | NFR-002 | FR-004 |
-| ADR-016 | accepted | NFR-004 | FR-006 |
+| ADR-016 | accepted (implemented, PLAN-005) | NFR-004 | FR-006, FR-009, FR-010, FR-012, FR-014 |
 | ADR-017 | accepted | NFR-006, 002 | - |
 | ADR-018 | accepted | NFR-007, 008 | - |
 
@@ -101,10 +101,10 @@ Source: CS/DI frontmatter (`satisfies_fr`, `satisfies_nfr`, `constrained_by_adrs
 - All FR-001..FR-015 appear in section 1 with at least one CS and ADR. All NFR-001..NFR-008 appear in section 2.
 - Gaps and notes:
   - ADR-001 and ADR-008 behavior "contain indefinitely" is superseded by FR-015 (ADR-012 accepted, implemented in PLAN-001).
-  - ADR-011 and ADR-015 interact: ADR-015 (implemented in PLAN-002, NFR-002.6) redacts once at ingress (`ws_relay.py:268`), so the classifier receives only redacted text.
-  - ADR-012(A) and ADR-016 change `_update`/`CallSnapshot` (new fields need defaults). ADR-014 added NO CallSnapshot fields (release_alert reuses the *_alert_claimed flags; implemented in PLAN-004, ahead of ADR-012(A)/ADR-016).
+  - ADR-011 and ADR-015 interact: ADR-015 (implemented in PLAN-002, NFR-002.6) redacts once at ingress (`ws_relay.py` `relay`), so the classifier receives only redacted text.
+  - ADR-012(A) and ADR-016 change `_update`/`CallSnapshot` (new fields need defaults). ADR-014 added NO CallSnapshot fields (release_alert reuses the *_alert_claimed flags; implemented in PLAN-004, ahead of ADR-012(A)/ADR-016). ADR-016 (PLAN-005) added no CallSnapshot field (`ex=` on the SET, bounded loop).
   - NFR-006 item 3 (metrics) is deferred in ADR-017 (no metrics sink chosen).
   - ADR-013 moved `publish_call`/`STREAM` to `events.py` with re-exports (done, PLAN-003).
-  - ADR-012..018 are accepted (2026-12-11); ADR-012, ADR-013, ADR-014 and ADR-015 are implemented so far (PLAN-001, PLAN-003, PLAN-004, PLAN-002). ADR-016, 017 and 018 are still planned.
+  - ADR-012..018 are accepted (2026-12-11); ADR-012, ADR-013, ADR-014, ADR-015 and ADR-016 are implemented so far (PLAN-001, PLAN-003, PLAN-004, PLAN-002, PLAN-005). ADR-017 and 018 are still planned.
   - Former bug (ws_relay finally: close_message before gather(alerts)) is fixed in PLAN-001 (alerts awaited, bounded by ALERT_WAIT_SECONDS=5).
 - ADR status: 18 accepted, 0 proposed, 0 superseded or deprecated.

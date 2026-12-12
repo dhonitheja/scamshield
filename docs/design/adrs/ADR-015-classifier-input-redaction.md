@@ -20,7 +20,7 @@ Accepted
 (new decision; accepted by the user at the Design sign-off, 2026-12-11)
 
 ## Context
-NFR-002 item 6 (decided at Define) requires that raw digit strings not reach the classifier. Before PLAN-002, `caller_turns[turn_id] = prompt` stored the raw prompt and the classifier received it, while history got `redact(prompt)`. Implemented in PLAN-002: `clean = redact(prompt)` at `ws_relay.py:268`. `verify` checks quotes against `caller_turns`.
+NFR-002 item 6 (decided at Define) requires that raw digit strings not reach the classifier. Before PLAN-002, `caller_turns[turn_id] = prompt` stored the raw prompt and the classifier received it, while history got `redact(prompt)`. Implemented in PLAN-002: `clean = redact(prompt)` at `ws_relay.py` `relay`. `verify` checks quotes against `caller_turns`.
 
 ## Decision
 We will redact once at ingress: `caller_turns[turn_id] = redact(prompt)` so classifier, `verify` and `apply_classification` share one string. The classifier prompt will say that `[redacted]` marks masked values. `redact()` is idempotent, so double redaction is safe.

@@ -24,7 +24,7 @@ spec_refs: ["IDEA.md §4"]
 ## Requirements
 
 ### FR-006.1: Atomic transitions
-All transitions SHALL be optimistic transactions that retry on `WatchError`; the call SID SHALL be a non-blank string, and keys SHALL be `scamshield:{sha256(sid)}:state|approval`.
+All transitions SHALL be optimistic transactions that retry on `WatchError` at most `MAX_WATCH_RETRIES = 10` times (jittered), then raise `StateContention` (a `RedisError`) with nothing committed; every write sets a TTL (`CALL_STATE_TTL_SECONDS`, default 86400); the call SID SHALL be a non-blank string, and keys SHALL be `scamshield:{sha256(sid)}:state|approval`.
 
 **Acceptance Criteria:**
 - AC-1: Concurrent redemptions/claims on one call yield exactly one winner.
@@ -73,7 +73,7 @@ The state machine SHALL connect using `REDIS_URL`, defaulting to `redis://localh
 ## Traceability
 | Sub-req | Test file | Source reference |
 |---------|-----------|-----------------|
-| FR-006.1 | tests/test_state_machine.py::test_replacement_binding_authentication_and_atomic_single_use | state_machine.py:63-88 |
+| FR-006.1 | tests/test_state_machine.py::test_replacement_binding_authentication_and_atomic_single_use | state_machine.py `_update` |
 | FR-006.2 | tests/test_state_machine.py::test_expired_or_closed_approvals_fail | state_machine.py:79-81 |
 | FR-006.3 | tests/test_state_machine.py::test_unassessed_turn_stale_result_and_new_evidence_at_same_score; tests/test_adversarial.py::test_late_and_fabricated_evidence_cannot_change_assessment | state_machine.py:136-185 |
 | FR-006.4 | tests/test_ws_relay.py::test_replaced_relay_cannot_update_or_close_active_call; tests/test_classifier.py::test_reconnect_keeps_earlier_categories_and_rejects_late_result | state_machine.py:122-144,238-245 |
@@ -81,4 +81,4 @@ The state machine SHALL connect using `REDIS_URL`, defaulting to `redis://localh
 | FR-006.6 | none direct | state_machine.py:90-92 |
 | FR-006.7 | none (untested) | state_machine.py:59-61 |
 
-Note: state key has no TTL and the WatchError retry is unbounded (see NFR-004 gaps).
+Note: the state key TTL and the bounded WatchError retry are implemented (NFR-004.5, .8; PLAN-005; `test_state_machine.py::test_state_ttl_set_and_refreshed_on_every_write`, `test_watch_retries_bounded_then_state_contention`). Known gap: keys written before the deploy get a TTL on their next write (no sweep).

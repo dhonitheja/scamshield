@@ -1,15 +1,17 @@
 """Deterministic call routing. Each transition commits atomically in Redis."""
+import asyncio
 import hashlib
 import hmac
 import json
 import os
+import random
 import secrets
 import time
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 
 from redis.asyncio import Redis
-from redis.exceptions import WatchError
+from redis.exceptions import RedisError, WatchError
 
 from .classifier import Classification, risk_score, verify
 
@@ -49,16 +51,44 @@ class CallSnapshot:
         return CallState.SCREENING
 
 
+MAX_WATCH_RETRIES = 10
+shared_redis: Redis | None = None  # set by main.lifespan; None outside the app (tests, scripts)
+
+
+class StateContention(RedisError):
+    """WATCH lost MAX_WATCH_RETRIES times; nothing was committed."""
+
+
+def call_state_ttl() -> int:
+    value = int(os.getenv("CALL_STATE_TTL_SECONDS", "86400"))
+    if value <= 600:  # must outlive the 600 s Rose budget (ADR-008)
+        raise ValueError("CALL_STATE_TTL_SECONDS must exceed 600")
+    return value
+
+
+CALL_STATE_TTL_SECONDS = call_state_ttl()
+
+
+def connect() -> Redis:
+    return Redis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379/0"))
+
+
 class CallStateMachine:
-    def __init__(self, redis_client: Redis, *, token_ttl: int = 120):
+    def __init__(self, redis_client: Redis, *, token_ttl: int = 120, owns_client: bool = True):
         if type(token_ttl) is not int or not 1 <= token_ttl <= 300:
             raise ValueError("Approval TTL must be 1-300 seconds")
         self.redis = redis_client
         self.token_ttl = token_ttl
+        self.owns_client = owns_client
 
     @classmethod
     def from_env(cls):
-        return cls(Redis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379/0")))
+        # Never close the lifespan's shared client per request: aclose kills in-use pool connections.
+        return cls(shared_redis, owns_client=False) if shared_redis is not None else cls(connect())
+
+    async def aclose(self):
+        if self.owns_client:
+            await self.redis.aclose()
 
     async def _update(self, call_sid, transition, *, create=False):
         if not isinstance(call_sid, str) or not call_sid.strip():
@@ -67,7 +97,7 @@ class CallStateMachine:
         tag = hashlib.sha256(call_sid.encode()).hexdigest()
         key = f"scamshield:{{{tag}}}:state"
         token_key = f"scamshield:{{{tag}}}:approval"
-        while True:
+        for _ in range(MAX_WATCH_RETRIES):
             async with self.redis.pipeline(transaction=True) as pipe:
                 try:
                     await pipe.watch(key, token_key)
@@ -81,11 +111,13 @@ class CallStateMachine:
                         snapshot.state = snapshot.risk_state()
                     pipe.multi()
                     result = transition(snapshot, digest, pipe, token_key)
-                    pipe.set(key, json.dumps(asdict(snapshot)))
+                    pipe.set(key, json.dumps(asdict(snapshot)), ex=CALL_STATE_TTL_SECONDS)
                     await pipe.execute()
                     return result
                 except WatchError:
-                    continue
+                    # ponytail: flat jitter; exponential backoff if contention is ever real
+                    await asyncio.sleep(random.uniform(0, 0.01))
+        raise StateContention("call state contended")
 
     async def start(self, call_sid: str) -> CallSnapshot:
         """Idempotent setup, including reconnects and duplicate setup messages."""

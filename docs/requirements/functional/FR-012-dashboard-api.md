@@ -10,7 +10,7 @@ created: "2026-12-11"
 author: "requirement-author-agent"
 reviewer: "requirement-reviewer-agent"
 source_files: ["backend/app/dashboard_api.py", "backend/app/security.py:25-31"]
-test_files: ["tests/test_dashboard_api.py", "tests/test_adversarial.py::test_private_caller_data_redacted_through_relay_alert_and_replay"]
+test_files: ["tests/test_dashboard_api.py", "tests/test_resource_bounds.py", "tests/test_adversarial.py::test_private_caller_data_redacted_through_relay_alert_and_replay"]
 depends_on: ["FR-006", "FR-007", "FR-010", "FR-011"]
 implements: ["US-012", "US-013", "US-014", "US-017"]
 spec_refs: ["IDEA.md §4 (redact before SSE; authenticated caregiver controls)"]
@@ -60,12 +60,13 @@ Every `/api/*` route SHALL require `Authorization: Bearer <DASHBOARD_TOKEN>` com
 - AC-1: Ineligible call returns 409; non-bool body returns 422.
 
 ### FR-012.6: Error mapping
-`KeyError` SHALL map to 404, `ValueError` to 409; other errors surface as 500. Credential length SHALL be 1-128.
+`KeyError` SHALL map to 404, `ValueError` to 409; `StateContention` (NFR-004.8) to 503 with `Retry-After: 1` (nothing committed; the client may retry); other errors surface as 500. Credential length SHALL be 1-128.
 
 **Acceptance Criteria:**
 - AC-1: Unknown SID returns 404.
+- AC-2: State contention returns 503 with `Retry-After: 1` on token, transfer and rose actions (`test_resource_bounds.py::test_dashboard_contention_returns_503`). A hangup under contention still sends the Twilio hangup and returns 204 (FR-010.3 AC-2).
 
-Known gap: no shared Redis pool (a client is created per request via `get_machine`). The dashboard transfer happy path (204, Dial to the senior number) is covered by tests/test_adversarial.py::test_claimed_family_caller_id_cannot_approve_either_call.
+The shared Redis pool is owned by the lifespan (NFR-004.4); `get_machine` calls `machine.aclose()`, a no-op on the shared client. The dashboard transfer happy path (204, Dial to the senior number) is covered by tests/test_adversarial.py::test_claimed_family_caller_id_cannot_approve_either_call.
 
 ## Traceability
 | Sub-req | Test file | Source reference |

@@ -10,7 +10,7 @@ created: "2026-12-11"
 author: "requirement-author-agent"
 reviewer: "requirement-reviewer-agent"
 source_files: ["backend/app/twilio_webhooks.py", "backend/app/state_machine.py", "backend/app/events.py"]
-test_files: ["tests/test_status_callback.py::test_terminal_callback_closes_revokes_and_publishes_once", "tests/test_status_callback.py::test_unknown_or_missing_sid_creates_no_state", "tests/test_status_callback.py::test_non_terminal_statuses_change_nothing", "tests/test_status_callback.py::test_status_rejects_unsigned_and_tampered", "tests/test_status_callback.py::test_events_module_reexported", "tests/test_status_callback.py::test_terminal_callback_ends_live_relay_without_duplicate_event", "tests/test_status_callback.py::test_callback_after_relay_closed_does_not_republish", "tests/test_state_machine.py::test_close_message_external_is_idempotent_and_detaches", "tests/test_state_machine.py::test_close_message_default_unchanged"]
+test_files: ["tests/test_status_callback.py::test_terminal_callback_closes_revokes_and_publishes_once", "tests/test_status_callback.py::test_unknown_or_missing_sid_creates_no_state", "tests/test_status_callback.py::test_non_terminal_statuses_change_nothing", "tests/test_status_callback.py::test_status_rejects_unsigned_and_tampered", "tests/test_status_callback.py::test_events_module_reexported", "tests/test_status_callback.py::test_terminal_callback_ends_live_relay_without_duplicate_event", "tests/test_status_callback.py::test_callback_after_relay_closed_does_not_republish", "tests/test_state_machine.py::test_close_message_external_is_idempotent_and_detaches", "tests/test_state_machine.py::test_close_message_default_unchanged", "tests/test_resource_bounds.py::test_status_callback_contention_returns_500"]
 depends_on: ["FR-001", "FR-006"]
 implements: ["US-018"]
 spec_refs: ["IDEA.md (status callback)"]
@@ -36,6 +36,7 @@ On `CallStatus` in {completed, failed, busy, no-answer, canceled} with a known `
 - AC-1: After a signed `completed` callback, `snapshot(sid).state == MESSAGE_CLOSED` and a dashboard event is published.
 - AC-2: Outstanding approval tokens fail after the callback.
 - AC-3: An unknown `CallSid` returns 204 without creating state.
+- AC-4: `StateContention` (NFR-004.8) returns 500 like a Redis outage, with the state unchanged and no closing event published; the state TTL is the backstop (`tests/test_resource_bounds.py::test_status_callback_contention_returns_500`).
 
 ### FR-014.3: Idempotence and non-terminal statuses (implemented)
 Repeated callbacks SHALL be idempotent; non-terminal statuses (`initiated`, `ringing`, `in-progress`) SHALL NOT change state.
