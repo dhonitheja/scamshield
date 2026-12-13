@@ -3,11 +3,11 @@ id: "CS-009"
 title: "dashboard client: Next.js caregiver UI and API rewrite"
 type: "component-spec"
 status: "approved"
-version: "1.0"
+version: "1.1"
 created: "2026-12-11"
 author: "component-spec-author-agent"
 source_files: ["dashboard/app/page.js", "dashboard/app/layout.js", "dashboard/app/globals.css", "dashboard/next.config.mjs"]
-satisfies_fr: ["FR-013", "FR-012", "FR-011"]
+satisfies_fr: ["FR-013", "FR-012", "FR-011", "FR-015"]
 satisfies_nfr: ["NFR-001", "NFR-002", "NFR-008"]
 constrained_by_adrs: ["ADR-009", "ADR-006", "ADR-011", "ADR-012"]
 ---
@@ -27,14 +27,14 @@ One client component (`page.js`, `"use client"`) with a token login, a live call
 ## Invariants
 - Uses `fetch` with `Authorization: Bearer` because `EventSource` cannot send headers (ADR-009). Reconnects after 2 s, resuming with `Last-Event-ID` set to the last cursor.
 - 401 from any call signs the user out and clears state. The token lives only in React state, never in storage.
-- Controls are disabled when terminal, busy, or not Live. Transfer is disabled at `peak_risk >= 70`; Rose is enabled only at `peak_risk >= 70` (mirrors CS-004).
+- Controls are disabled when terminal, busy, or not Live. Transfer is disabled at `peak_risk >= 70`; Rose is enabled only at `peak_risk >= 70` (mirrors CS-004). While `peak_risk >= 70` and the call is not terminal, a static `p.hint[role=note]` after the controls fieldset says the call ends after about 45 seconds (default setting) unless Rose is started, or, when `rose_active`, that the Rose time limit ends it (PLAN-009).
 - Only redacted text arrives (ADR-011).
 
 ## Internal Data Structures
 `calls: {callSid -> event + turns[] + evidence[]}`, `selected`, `connection`, `operation` ref (AbortController).
 
 ## Planned changes
-- **FR-015 (ADR-012).** After FR-015 the Rose button logic goes stale: a contained call is disconnected after the delay, so Rose must be started within the window. Option B was chosen (no `disconnect_at` in the payload, so no countdown): planned change is a static notice beside the Rose button that the call ends after about 45 s unless Rose is started; keep the button enabled while `peak_risk >= 70` and not terminal (not yet implemented in `page.js`). Either way `terminal(call)` already disables controls once `MESSAGE_CLOSED` arrives.
+- **FR-015 (ADR-012).** After FR-015 the Rose button logic goes stale: a contained call is disconnected after the delay, so Rose must be started within the window. Option B was chosen (no `disconnect_at` in the payload, so no countdown): implemented in PLAN-009: a static notice after the controls fieldset says the call ends after about 45 seconds (default setting) unless Rose is started (swapped for the Rose time-limit text while `rose_active`); the Rose button was already enabled while `peak_risk >= 70` and not terminal and is unchanged. Known limit: the relay timer starts when it first sees CONTAINMENT, so the remaining time can be under 45 s; "about" covers this, and a countdown would need rejected option A. Either way `terminal(call)` already disables controls once `MESSAGE_CLOSED` arrives.
 - **FR-014.** The status callback publishes MESSAGE_CLOSED events, so a call ended by the provider turns terminal in the UI with no client change.
 - NFR-008: Next 16.5.1 / React 19.3.1 pinned exact; Node version recorded in CI (ADR-018, `npm ci && npm run build`).
 - Open (not a requirement): the dashboard has no lint or tests.

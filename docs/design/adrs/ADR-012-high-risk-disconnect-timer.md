@@ -52,4 +52,4 @@ Delay options (env `DISCONNECT_DELAY_SECONDS`, valid 5-300):
 
 ## Consequences
 - Positive: a talking scammer is bounded; the Urgent alert is no longer dropped on close; Rose expiry gets the same hardening.
-- Negative: legitimate callers falsely scored 70+ are hung up (accepted by FR-015; the sticky peak of ADR-005 makes this one-way); ARCHITECTURE.md containment/silence text, API.md "Timeouts and disconnects", FR-011 and the `page.js` Rose button logic go stale and must be updated; ADR-001 and ADR-008 "contain indefinitely" behavior is superseded once accepted. Option A adds snapshot fields; Option B adds nothing to Redis.
+- Negative: legitimate callers falsely scored 70+ are hung up (accepted by FR-015; the sticky peak of ADR-005 makes this one-way); ARCHITECTURE.md containment/silence text, API.md "Timeouts and disconnects", FR-011 and the `page.js` Rose button logic go stale (the latter addressed by PLAN-009 with a static notice) and must be updated; ADR-001 and ADR-008 "contain indefinitely" behavior is superseded once accepted. Option A adds snapshot fields; Option B adds nothing to Redis.

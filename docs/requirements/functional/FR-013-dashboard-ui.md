@@ -5,7 +5,7 @@ type: "functional"
 priority: "P1"
 status: "accepted"
 implementation_status: "implemented"
-version: "1.0"
+version: "1.1"
 created: "2026-12-11"
 author: "requirement-author-agent"
 reviewer: "requirement-reviewer-agent"
@@ -45,7 +45,7 @@ The UI SHALL list calls (newest first, active count excluding MESSAGE_CLOSED/APP
 - AC-2: Evidence shows quotes as received (already redacted per FR-012.2 AC-1).
 
 ### FR-013.4: Controls
-The UI SHALL provide Approve transfer, Start/Stop Rose mode, and Hang up. Controls SHALL be disabled while an action is in flight, the call is terminal, or the stream is not Live; Approve transfer SHALL be disabled when `peak_risk >= 70` or no turn exists; Rose SHALL be enabled only when `peak_risk >= 70`.
+The UI SHALL provide Approve transfer, Start/Stop Rose mode, and Hang up. Controls SHALL be disabled while an action is in flight, the call is terminal, or the stream is not Live; Approve transfer SHALL be disabled when `peak_risk >= 70` or no turn exists; Rose SHALL be enabled only when `peak_risk >= 70`. While `peak_risk >= 70` and the call is not terminal, the UI SHALL show a static notice that the call ends after the disconnect delay (default 45 s) unless Rose is started, or that the Rose time limit ends it while Rose is on (FR-015, PLAN-009).
 
 **Acceptance Criteria:**
 - AC-1: Transfer/hangup first request a token then post it; one operation at a time.

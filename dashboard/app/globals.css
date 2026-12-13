@@ -55,6 +55,7 @@ meter::-moz-meter-bar { background: var(--risk, #37755d); }
 .urgent { --risk: #b04432; }
 fieldset { border: none; border-top: 1px solid #dae4dd; padding: .5rem 0 0; margin: 0; display: flex; flex-wrap: wrap; gap: .5rem; }
 legend { padding: 0 .5rem 0 0; }
+.hint { margin: .5rem 0 0; font-size: .8rem; color: #60756c; }
 blockquote { border-left: 3px solid #78a190; padding-left: 1rem; margin: 1.25rem 0 .5rem; overflow-wrap: anywhere; }
 blockquote span, .utterance b { display: block; color: #506b5f; text-transform: capitalize; font-size: .82rem; margin-bottom: .4rem; }
 .utterance { margin-top: 1rem; border-top: 1px solid #e4ece6; padding-top: .75rem; white-space: pre-wrap; overflow-wrap: anywhere; }

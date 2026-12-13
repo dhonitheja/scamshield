@@ -182,7 +182,11 @@ export default function Dashboard() {
           <button className="primary" disabled={call.peak_risk >= 70 || !call.turn_id} onClick={() => control("transfer")}>Approve transfer</button>
           <button disabled={call.peak_risk < 70} onClick={() => control("rose")}>{call.rose_active ? "Stop Rose mode" : "Start Rose mode"}</button>
           <button className="danger" onClick={() => control("hangup")}>Hang up</button>
-        </fieldset></div>
+        </fieldset>
+        {call.peak_risk >= 70 && !terminal(call) && <p className="hint" role="note">
+          {call.rose_active ? "Rose mode is on. The call ends when the Rose time limit is reached."
+                            : "High risk: this call ends automatically after about 45 seconds (default setting) unless you start Rose mode."}
+        </p>}</div>
         <section className="card"><h2>Verified evidence</h2>
           {call.evidence.length ? call.evidence.map((s,i) => <blockquote key={i}><span>{label(s.category)} · Turn {s.turn_id}</span>“{s.quote}”</blockquote>)
             : <p>No verified quotes for the latest assessment.</p>}</section>
