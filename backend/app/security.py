@@ -27,10 +27,8 @@ def redact(text: str) -> str:
 def require_dashboard(request: Request) -> None:
     expected = os.getenv("DASHBOARD_TOKEN")
     scheme, _, value = request.headers.get("authorization", "").partition(" ")
-    if (not expected or scheme.lower() != "bearer"
-            or not hmac.compare_digest(value.encode(), expected.encode())):
-        raise HTTPException(401, "Caregiver authentication required",
-                            headers={"WWW-Authenticate": "Bearer"})
+    if not expected or scheme.lower() != "bearer" or not hmac.compare_digest(value.encode(), expected.encode()):
+        raise HTTPException(401, "Caregiver authentication required", headers={"WWW-Authenticate": "Bearer"})
 
 
 def _valid(url: str, fields: FormData | dict, signature: str) -> bool:

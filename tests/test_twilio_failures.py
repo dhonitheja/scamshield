@@ -42,10 +42,15 @@ EXCS = pytest.mark.parametrize("make_exc", [timeout, rest_error], ids=["ReadTime
 
 @pytest.fixture
 def family(monkeypatch):
-    for key, value in {"PUBLIC_BASE_URL": "https://example.test", "TWILIO_AUTH_TOKEN": AUTH,
-                       "TWILIO_ACCOUNT_SID": "ACtest", "TWILIO_PHONE_NUMBER": LINE,
-                       "CAREGIVER_PHONE_NUMBER": CAREGIVER, "SENIOR_PHONE_NUMBER": SENIOR,
-                       "DASHBOARD_TOKEN": "family"}.items():
+    for key, value in {
+        "PUBLIC_BASE_URL": "https://example.test",
+        "TWILIO_AUTH_TOKEN": AUTH,
+        "TWILIO_ACCOUNT_SID": "ACtest",
+        "TWILIO_PHONE_NUMBER": LINE,
+        "CAREGIVER_PHONE_NUMBER": CAREGIVER,
+        "SENIOR_PHONE_NUMBER": SENIOR,
+        "DASHBOARD_TOKEN": "family",
+    }.items():
         monkeypatch.setenv(key, value)
     machine = CallStateMachine(FakeRedis())
     monkeypatch.setattr(CallStateMachine, "from_env", lambda: machine)
@@ -55,6 +60,7 @@ def family(monkeypatch):
     monkeypatch.setattr(ws_relay, "update_call", update)
     monkeypatch.setattr(hooks, "TWILIO_RETRY_BACKOFF_SECONDS", 0)
     with TestClient(app) as client:
+
         def sms(body):
             fields = {"From": CAREGIVER, "To": LINE, "Body": body}
             signature = RequestValidator(AUTH).compute_signature("https://example.test/twilio/sms", fields)
@@ -75,12 +81,19 @@ def family(monkeypatch):
             return client.post(path, json=json, headers={"Authorization": "Bearer family"})
 
         yield SimpleNamespace(
-            client=client, machine=machine, send=send, update=update, sms=sms, api=api,
+            client=client,
+            machine=machine,
+            send=send,
+            update=update,
+            sms=sms,
+            api=api,
             alert=lambda sid, risk: client.portal.call(notify, sid, risk),
             snapshot=lambda sid: client.portal.call(machine.snapshot, sid),
             approve=lambda sid, token: client.portal.call(
-                lambda: machine.approve_transfer(sid, token, authenticated=True)),
-            run=client.portal.call)
+                lambda: machine.approve_transfer(sid, token, authenticated=True)
+            ),
+            run=client.portal.call,
+        )
 
 
 def empty_twiml(response):
@@ -185,9 +198,11 @@ def test_dashboard_hangup_failure_502_state_closed(family):
 
 # FR-009.1 AC-1/AC-2, NFR-001 (fail closed): an unset or invalid channel setting is 403 (not 500), checked before any
 # Redis access, so a valid code is not consumed and no call is touched.
-@pytest.mark.parametrize("setting,value", [("CAREGIVER_PHONE_NUMBER", None), ("TWILIO_PHONE_NUMBER", None),
-                                           ("CAREGIVER_PHONE_NUMBER", "not-a-number")],
-                         ids=["no_caregiver", "no_line", "invalid_caregiver"])
+@pytest.mark.parametrize(
+    "setting,value",
+    [("CAREGIVER_PHONE_NUMBER", None), ("TWILIO_PHONE_NUMBER", None), ("CAREGIVER_PHONE_NUMBER", "not-a-number")],
+    ids=["no_caregiver", "no_line", "invalid_caregiver"],
+)
 def test_sms_unconfigured_channel_403(family, monkeypatch, setting, value):
     key = hooks.code_key("ABCDEF0123")
     family.run(family.machine.redis.set, key, "CA1")
@@ -213,8 +228,9 @@ def test_sms_missing_senior_number_empty_twiml_nothing_consumed(family, monkeypa
 
 # NFR-003.7, FR-008.2 AC-1: a failed send releases the band claim, the next turn re-sends, and once a send succeeds
 # no duplicate follows. For Review, the re-issued token supersedes the undelivered one.
-@pytest.mark.parametrize("risk,flag", [(45, "review_alert_claimed"), (85, "urgent_alert_claimed")],
-                         ids=["Review", "Urgent"])
+@pytest.mark.parametrize(
+    "risk,flag", [(45, "review_alert_claimed"), (85, "urgent_alert_claimed")], ids=["Review", "Urgent"]
+)
 @EXCS
 def test_alert_send_failure_releases_claim_then_resends_once(family, make_exc, risk, flag):
     family.send.side_effect = [make_exc(), None, None]
@@ -264,9 +280,11 @@ def test_deliver_alert_logs_class_only(family, caplog):
 
 # FR-015.3 AC-1, NFR-003.6: end_call's terminal update goes through the wrapper with 2 attempts. (a) a transient
 # failure then success logs nothing; (b) persistent failure logs end_call_failed. State and socket close either way.
-@pytest.mark.parametrize("effects,failed", [([ReadTimeout(), None], False),
-                                            ([ReadTimeout(), ReadTimeout()], True)],
-                         ids=["retry_succeeds", "always_fails"])
+@pytest.mark.parametrize(
+    "effects,failed",
+    [([ReadTimeout(), None], False), ([ReadTimeout(), ReadTimeout()], True)],
+    ids=["retry_succeeds", "always_fails"],
+)
 def test_end_call_through_wrapper(monkeypatch, caplog, effects, failed):
     monkeypatch.setattr(hooks, "TWILIO_RETRY_BACKOFF_SECONDS", 0)
     update = Mock(side_effect=effects)

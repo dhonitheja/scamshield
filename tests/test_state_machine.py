@@ -23,8 +23,10 @@ async def assess(machine, score, *, sid="A", new_risk=False):
     return await machine.apply_risk(sid, turn, score, new_risk=new_risk)
 
 
-@pytest.mark.parametrize("score,state", [(0, "SCREENING"), (39, "SCREENING"), (40, "REVIEW"),
-                                         (69, "REVIEW"), (70, "CONTAINMENT"), (100, "CONTAINMENT")])
+@pytest.mark.parametrize(
+    "score,state",
+    [(0, "SCREENING"), (39, "SCREENING"), (40, "REVIEW"), (69, "REVIEW"), (70, "CONTAINMENT"), (100, "CONTAINMENT")],
+)
 def test_risk_bands(score, state):
     async def scenario():
         machine = CallStateMachine(FakeRedis())
@@ -69,8 +71,7 @@ def test_replacement_binding_authentication_and_atomic_single_use():
         assert not await machine.approve_transfer("B", token, authenticated=True)
         assert not await machine.approve_transfer("A", old, authenticated=True)
         assert not await machine.approve_transfer("A", token, authenticated=False)
-        results = await asyncio.gather(*(machine.approve_transfer("A", token, authenticated=True)
-                                        for _ in range(4)))
+        results = await asyncio.gather(*(machine.approve_transfer("A", token, authenticated=True) for _ in range(4)))
         assert sum(results) == 1
         assert (await machine.start("A")).state == CallState.APPROVED_TRANSFER
 
@@ -299,8 +300,14 @@ def test_invalid_call_state_ttl_fails_at_import():
     root = Path(__file__).resolve().parents[1]
     for value, ok in (("600", False), ("abc", False), ("601", True)):
         env = {**os.environ, "CALL_STATE_TTL_SECONDS": value}
-        result = subprocess.run([sys.executable, "-c", "import backend.app.state_machine"], cwd=root, env=env,
-                                capture_output=True, text=True, timeout=60)
+        result = subprocess.run(
+            [sys.executable, "-c", "import backend.app.state_machine"],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
         assert (result.returncode == 0) is ok, (value, result.stderr[-500:])
         if not ok:
             assert "ValueError" in result.stderr

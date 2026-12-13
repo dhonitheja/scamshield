@@ -111,8 +111,7 @@ def test_readyz_503_without_shared_client(env, monkeypatch):
 
 # NFR-006.2 (ADR-014 format unchanged): existing event lines become JSON fields, plus reserved ts/level/logger.
 def test_json_formatter_keeps_existing_event_fields():
-    out = json.loads(JsonFormatter().format(
-        record(TWILIO_ERROR, ("update_call", 2, 2, "TwilioRestException", 404))))
+    out = json.loads(JsonFormatter().format(record(TWILIO_ERROR, ("update_call", 2, 2, "TwilioRestException", 404))))
     assert out["event"] == "twilio_error"
     assert out["op"] == "update_call"
     assert out["attempt"] == "2/2"
@@ -122,8 +121,7 @@ def test_json_formatter_keeps_existing_event_fields():
     assert out["logger"] == "backend.app.test"
     assert re.match(r"\d{4}-\d{2}-\d{2}T", out["ts"])
 
-    out = json.loads(JsonFormatter().format(
-        record("event=alert_release_failed error_class=%s", ("StateContention",))))
+    out = json.loads(JsonFormatter().format(record("event=alert_release_failed error_class=%s", ("StateContention",))))
     assert out["event"] == "alert_release_failed"
     assert out["error_class"] == "StateContention"
     assert "msg" not in out
@@ -234,6 +232,7 @@ def test_json_formatter_keeps_digit_heavy_call_ref():
 # NFR-006.2: the common end (caller hangs up, socket closes) and caregiver/dashboard hangup log call_closed once.
 def test_call_closed_logged_on_relay_exit_and_hangup(env, monkeypatch, caplog):
     from backend.app import twilio_webhooks
+
     machine = CallStateMachine(FakeRedis())
     monkeypatch.setattr(CallStateMachine, "from_env", lambda: machine)
     with TestClient(app) as client, caplog.at_level(logging.INFO):

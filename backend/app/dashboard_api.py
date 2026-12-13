@@ -1,4 +1,5 @@
 """Authenticated caregiver controls and a replayable stream of redacted call events."""
+
 import hashlib
 import re
 import secrets
@@ -43,9 +44,11 @@ async def stream_events(redis, cursor):
 async def events(last_event_id: str = Header("0-0"), machine=Depends(get_machine)):
     if not re.fullmatch(r"[0-9]{1,19}-[0-9]{1,19}", last_event_id):
         raise HTTPException(400, "Invalid event cursor")
-    return StreamingResponse(stream_events(machine.redis, last_event_id),
-                             media_type="text/event-stream",
-                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+    return StreamingResponse(
+        stream_events(machine.redis, last_event_id),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 class TokenRequest(BaseModel):
@@ -116,4 +119,3 @@ async def rose(sid: str, body: RoseRequest, machine=Depends(get_machine)):
         snapshot = await machine.set_rose(sid, enabled=body.enabled)
         await publish_call(machine, sid, snapshot)
     return Response(status_code=204)
-

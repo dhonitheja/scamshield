@@ -153,12 +153,10 @@ def test_relay_verifies_only_final_caller_turns_and_enforces_bands(client, monke
 
     async def classify(turn_id, turns):
         calls.append(turns)
-        signals = [Signal(category=kind, turn_id=1, quote="pay now")
-                   for kind in (Category.PAYMENT, Category.URGENCY)]
+        signals = [Signal(category=kind, turn_id=1, quote="pay now") for kind in (Category.PAYMENT, Category.URGENCY)]
         if turn_id == 2:
             signals.append(Signal(category=Category.CREDENTIALS, turn_id=2, quote="PIN"))
-        return Classification(turn_id=turn_id, policy_version=POLICY_VERSION, signals=signals,
-                              uncertainty_note="")
+        return Classification(turn_id=turn_id, policy_version=POLICY_VERSION, signals=signals, uncertainty_note="")
 
     monkeypatch.setattr(ws_relay, "classify_turn", classify)
     with connect(client) as ws:
@@ -193,8 +191,10 @@ def test_failed_classifier_blocks_existing_approval_and_disconnect_closes_call(c
         token = client.portal.call(machine.issue_approval, "CA123")
         prompt(ws, "transfer me")
         assert ws.receive_json()["token"] == ws_relay.FALLBACK
+
         async def redeem():
             return await machine.approve_transfer("CA123", token, authenticated=True)
+
         assert not client.portal.call(redeem)
         ws.send_json({"type": "error"})
         with pytest.raises(WebSocketDisconnect):
@@ -208,8 +208,19 @@ def test_screening_context_redacts_sensitive_numbers(number):
 
 
 # US-017 AC-1 / ADR-011: publish_call and notify_risk re-redact already-masked text safely.
-@pytest.mark.parametrize("text", ["code 048279", "4111 1111 1111 1111", "(202) 555-0101", "+1 (202) 555-0101",
-                                  "a.b+c@ex.test", "123-(555) 123-4567", "plain text", "[redacted] 12 [redacted]"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "code 048279",
+        "4111 1111 1111 1111",
+        "(202) 555-0101",
+        "+1 (202) 555-0101",
+        "a.b+c@ex.test",
+        "123-(555) 123-4567",
+        "plain text",
+        "[redacted] 12 [redacted]",
+    ],
+)
 def test_redact_is_idempotent(text):
     assert redact(redact(text)) == redact(text)
 

@@ -22,8 +22,9 @@ class JsonFormatter(logging.Formatter):
         message = record.getMessage()
         if "event=" in message:
             # A call_ref digest can hold 4+ digit runs that redact() would mask; it is not PII.
-            fields = {k: v if k == "call_ref" and _CALL_REF.fullmatch(v) else redact(v)
-                      for k, v in _KV.findall(message)}
+            fields = {
+                k: v if k == "call_ref" and _CALL_REF.fullmatch(v) else redact(v) for k, v in _KV.findall(message)
+            }
         else:
             fields = {"msg": redact(message)[:500]}
         if record.exc_info and record.exc_info[0] is not None:

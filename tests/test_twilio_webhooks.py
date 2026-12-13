@@ -16,9 +16,13 @@ from backend.app.state_machine import CallStateMachine
 
 @pytest.fixture
 def family(monkeypatch):
-    for key, value in {"PUBLIC_BASE_URL": "https://example.test", "TWILIO_AUTH_TOKEN": "secret",
-                       "TWILIO_PHONE_NUMBER": "+14155550001", "CAREGIVER_PHONE_NUMBER": "+14155550002",
-                       "SENIOR_PHONE_NUMBER": "+14155550003"}.items():
+    for key, value in {
+        "PUBLIC_BASE_URL": "https://example.test",
+        "TWILIO_AUTH_TOKEN": "secret",
+        "TWILIO_PHONE_NUMBER": "+14155550001",
+        "CAREGIVER_PHONE_NUMBER": "+14155550002",
+        "SENIOR_PHONE_NUMBER": "+14155550003",
+    }.items():
         monkeypatch.setenv(key, value)
     machine = CallStateMachine(FakeRedis())
     monkeypatch.setattr(CallStateMachine, "from_env", lambda: machine)
@@ -26,17 +30,19 @@ def family(monkeypatch):
     monkeypatch.setattr(hooks, "send_sms", send)
     monkeypatch.setattr(hooks, "update_call", update)
     with TestClient(app) as client:
+
         def sms(body, sender="+14155550002", signed=True):
             fields = {"From": sender, "To": "+14155550001", "Body": body}
             signature = RequestValidator("secret").compute_signature("https://example.test/twilio/sms", fields)
-            return client.post("/twilio/sms", data=fields,
-                               headers={"X-Twilio-Signature": signature if signed else ""})
+            return client.post("/twilio/sms", data=fields, headers={"X-Twilio-Signature": signature if signed else ""})
+
         async def notify(sid, risk):
             await machine.start(sid)
             turn = await machine.begin_turn(sid)
             snapshot = await machine.apply_risk(sid, turn, risk)
             signals = [Signal(category=Category.CREDENTIALS, quote="PIN 123456", turn_id=turn)]
             await asyncio.gather(*(hooks.notify_risk(machine, sid, snapshot, signals) for _ in range(3)))
+
         yield sms, lambda sid, risk: client.portal.call(notify, sid, risk), send, update
 
 
@@ -85,4 +91,3 @@ def test_approval_call_binding_single_use_and_fixed_destination(family):
     assert update.call_count == 1
     assert update.call_args.args == ("CA1",)
     assert ET.fromstring(update.call_args.kwargs["twiml"]).findtext("Dial") == "+14155550003"
-

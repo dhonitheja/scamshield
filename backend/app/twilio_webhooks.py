@@ -62,13 +62,15 @@ def phone(setting):
 
 
 def client():
-    return Client(os.environ["TWILIO_ACCOUNT_SID"], os.environ["TWILIO_AUTH_TOKEN"],
-                  http_client=TwilioHttpClient(timeout=TWILIO_TIMEOUT_SECONDS))
+    return Client(
+        os.environ["TWILIO_ACCOUNT_SID"],
+        os.environ["TWILIO_AUTH_TOKEN"],
+        http_client=TwilioHttpClient(timeout=TWILIO_TIMEOUT_SECONDS),
+    )
 
 
 def send_sms(body):
-    client().messages.create(from_=phone("TWILIO_PHONE_NUMBER"),
-                             to=phone("CAREGIVER_PHONE_NUMBER"), body=body)
+    client().messages.create(from_=phone("TWILIO_PHONE_NUMBER"), to=phone("CAREGIVER_PHONE_NUMBER"), body=body)
 
 
 def update_call(sid, **changes):
@@ -82,9 +84,14 @@ async def twilio_call(fn, *args, attempts=1, **kw):
             return await asyncio.to_thread(fn, *args, **kw)
         except Exception as exc:
             # Twilio errors echo numbers and SIDs: class and HTTP status only.
-            log.error("event=twilio_error op=%s attempt=%d/%d error_class=%s http_status=%s",
-                      getattr(fn, "__name__", "twilio"), attempt, attempts,
-                      type(exc).__name__, getattr(exc, "status", None))
+            log.error(
+                "event=twilio_error op=%s attempt=%d/%d error_class=%s http_status=%s",
+                getattr(fn, "__name__", "twilio"),
+                attempt,
+                attempts,
+                type(exc).__name__,
+                getattr(exc, "status", None),
+            )
         if attempt < attempts:
             await asyncio.sleep(TWILIO_RETRY_BACKOFF_SECONDS)
     raise TwilioCallError(getattr(fn, "__name__", "twilio"))
@@ -158,8 +165,9 @@ async def hangup_call(machine, sid):
 async def sms(request: Request):
     fields = await request.form()
     try:
-        trusted = (fields.get("From") == phone("CAREGIVER_PHONE_NUMBER")
-                   and fields.get("To") == phone("TWILIO_PHONE_NUMBER"))
+        trusted = fields.get("From") == phone("CAREGIVER_PHONE_NUMBER") and fields.get("To") == phone(
+            "TWILIO_PHONE_NUMBER"
+        )
     except RuntimeError:
         trusted = False  # Unconfigured channel cannot authenticate the sender: fail closed.
     if not trusted:
@@ -167,8 +175,7 @@ async def sms(request: Request):
     parts = str(fields.get("Body", "")).strip().split()
     command = parts[0].upper() if parts else ""
     response = Response("<Response/>", media_type="application/xml")
-    if ((command, len(parts)) not in {("HANGUP", 2), ("APPROVE", 3)}
-            or not re.fullmatch("[0-9A-Fa-f]{10}", parts[1])):
+    if (command, len(parts)) not in {("HANGUP", 2), ("APPROVE", 3)} or not re.fullmatch("[0-9A-Fa-f]{10}", parts[1]):
         return response
     key = code_key(parts[1].upper())
     machine = CallStateMachine.from_env()
@@ -187,4 +194,3 @@ async def sms(request: Request):
     finally:
         await machine.aclose()
     return response
-

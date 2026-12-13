@@ -23,8 +23,12 @@ TERMINAL = ["completed", "failed", "busy", "no-answer", "canceled"]
 @pytest.fixture
 def system(monkeypatch):
     # Shape of test_adversarial.system plus a fast control poll.
-    for key, value in {"PUBLIC_BASE_URL": "https://demo.test", "TWILIO_AUTH_TOKEN": "test-secret",
-                       "CAREGIVER_PHONE_NUMBER": FAMILY, "TWILIO_PHONE_NUMBER": LINE}.items():
+    for key, value in {
+        "PUBLIC_BASE_URL": "https://demo.test",
+        "TWILIO_AUTH_TOKEN": "test-secret",
+        "CAREGIVER_PHONE_NUMBER": FAMILY,
+        "TWILIO_PHONE_NUMBER": LINE,
+    }.items():
         monkeypatch.setenv(key, value)
     machine = CallStateMachine(FakeRedis())
     monkeypatch.setattr(CallStateMachine, "from_env", lambda: machine)
@@ -46,8 +50,15 @@ def system(monkeypatch):
     monkeypatch.setattr(ws_relay, "stream_reply", reply)
     with TestClient(app) as client:
         call = client.portal.call
-        yield SimpleNamespace(client=client, machine=machine, redis=machine.redis, send=send, update=update,
-                              call=call, state=lambda sid=SID: call(machine.snapshot, sid))
+        yield SimpleNamespace(
+            client=client,
+            machine=machine,
+            redis=machine.redis,
+            send=send,
+            update=update,
+            call=call,
+            state=lambda sid=SID: call(machine.snapshot, sid),
+        )
 
 
 def status(client, sid, call_status, signed_ok=True):
@@ -104,8 +115,9 @@ def test_unknown_or_missing_sid_creates_no_state(system, sid):
 
 
 # FR-014.3 AC-2: non-terminal (and case-variant / empty) statuses change nothing: state, token and stream intact.
-@pytest.mark.parametrize("call_status", ["initiated", "ringing", "in-progress", "queued", "Completed",
-                                         "COMPLETED", " completed", ""])
+@pytest.mark.parametrize(
+    "call_status", ["initiated", "ringing", "in-progress", "queued", "Completed", "COMPLETED", " completed", ""]
+)
 def test_non_terminal_statuses_change_nothing(system, call_status):
     token = system.call(awaiting_approval, system.machine)
     before = system.state()
@@ -122,13 +134,25 @@ def test_status_rejects_unsigned_and_tampered(system):
     before = system.state()
     assert status(system.client, SID, "completed", signed_ok=False).status_code == 403
     signed_progress = signed(URL, {"CallSid": SID, "CallStatus": "in-progress"})
-    assert system.client.post("/twilio/status", data={"CallSid": SID, "CallStatus": "completed"},
-                              headers=signed_progress).status_code == 403
+    assert (
+        system.client.post(
+            "/twilio/status", data={"CallSid": SID, "CallStatus": "completed"}, headers=signed_progress
+        ).status_code
+        == 403
+    )
     signed_other = signed(URL, {"CallSid": "CA-other", "CallStatus": "completed"})
-    assert system.client.post("/twilio/status", data={"CallSid": SID, "CallStatus": "completed"},
-                              headers=signed_other).status_code == 403
-    assert system.client.post("/twilio/status", data={"CallSid": SID, "CallStatus": "completed"},
-                              headers={"X-Twilio-Signature": "forged"}).status_code == 403
+    assert (
+        system.client.post(
+            "/twilio/status", data={"CallSid": SID, "CallStatus": "completed"}, headers=signed_other
+        ).status_code
+        == 403
+    )
+    assert (
+        system.client.post(
+            "/twilio/status", data={"CallSid": SID, "CallStatus": "completed"}, headers={"X-Twilio-Signature": "forged"}
+        ).status_code
+        == 403
+    )
     assert system.state() == before
     assert stream_len(system) == 0
     assert system.call(lambda: system.machine.approve_transfer(SID, token, authenticated=True)) is True

@@ -34,7 +34,7 @@ MAX_HISTORY_MESSAGES = 40  # 2 x MAX_CALLER_TURNS: one user turn plus one reply 
 def clean_prompt(prompt: str) -> str:
     """Redact, then cap. The raw pre-slice bounds regex work; dropping the token cut at its
     end keeps a split email/ID from slipping past redact() into the stored turn."""
-    raw = prompt[:2 * MAX_PROMPT_CHARS]
+    raw = prompt[: 2 * MAX_PROMPT_CHARS]
     if len(prompt) > len(raw) and not raw[-1].isspace():
         parts = raw.rsplit(None, 1)
         raw = parts[0] if len(parts) == 2 else ""
@@ -183,8 +183,7 @@ async def end_call(ws, machine, sid, relay_id, alerts, reply, *, reason) -> bool
             await twilio_call(update_call, sid, status="completed", attempts=2)
         except Exception as exc:
             # Twilio errors can echo phone numbers: log the class only, never the message or SID.
-            log.error(
-                "event=end_call_failed reason=%s error_class=%s", reason, type(exc).__name__)
+            log.error("event=end_call_failed reason=%s error_class=%s", reason, type(exc).__name__)
     finally:
         with suppress(RuntimeError):
             await ws.close()
@@ -258,15 +257,20 @@ async def relay(ws: WebSocket) -> None:
             if disconnect_deadline is not None:
                 wake = min(wake, disconnect_deadline)
             done, _ = await asyncio.wait(
-                pending, timeout=max(0, wake - loop.time()),
+                pending,
+                timeout=max(0, wake - loop.time()),
                 return_when=asyncio.FIRST_COMPLETED,
             )
             if reply is not None and reply in done:
                 await reply
                 reply = None
                 if session.playback and session.playback["content"]:
-                    await publish_call(machine, sid, await machine.snapshot(sid),
-                                       transcript={"role": "assistant", "text": session.playback["content"]})
+                    await publish_call(
+                        machine,
+                        sid,
+                        await machine.snapshot(sid),
+                        transcript={"role": "assistant", "text": session.playback["content"]},
+                    )
                 deadline = loop.time() + SILENCE_SECONDS
             if reader in done:
                 msg = reader.result()
@@ -302,8 +306,9 @@ async def relay(ws: WebSocket) -> None:
                             caller_turns[turn_id] = clean
                             while len(caller_turns) > MAX_CALLER_TURNS:
                                 del caller_turns[min(caller_turns)]
-                            await publish_call(machine, sid, await machine.snapshot(sid),
-                                               transcript={"role": "user", "text": clean})
+                            await publish_call(
+                                machine, sid, await machine.snapshot(sid), transcript={"role": "user", "text": clean}
+                            )
                             assessment = asyncio.create_task(assess(machine, sid, turn_id, caller_turns.copy(), alerts))
                             session.history.append({"role": "user", "content": clean})
                             session.trim()

@@ -1,4 +1,5 @@
 """Deterministic call routing. Each transition commits atomically in Redis."""
+
 import asyncio
 import hashlib
 import hmac
@@ -127,8 +128,7 @@ class CallStateMachine:
         return await self._update(call_sid, lambda s, *_: s)
 
     async def set_rose(self, call_sid: str, *, enabled: bool, duration_seconds: int | None = None):
-        duration = (int(os.getenv("ROSE_DURATION_SECONDS", "120"))
-                    if duration_seconds is None else duration_seconds)
+        duration = int(os.getenv("ROSE_DURATION_SECONDS", "120")) if duration_seconds is None else duration_seconds
         if type(duration) is not int or duration < 1:
             raise ValueError("Invalid Rose duration")
 
@@ -167,23 +167,26 @@ class CallStateMachine:
 
     async def begin_turn(self, call_sid: str, *, relay_id: str | None = None) -> int:
         def advance(s, digest, pipe, key):
-            if (s.state in (CallState.MESSAGE_CLOSED, CallState.APPROVED_TRANSFER)
-                    or (relay_id is not None and relay_id != s.relay_id)):
+            if s.state in (CallState.MESSAGE_CLOSED, CallState.APPROVED_TRANSFER) or (
+                relay_id is not None and relay_id != s.relay_id
+            ):
                 raise ValueError("Relay is no longer active")
             s.turn_id += 1
             return s.turn_id
 
         return await self._update(call_sid, advance)
 
-    async def apply_risk(self, call_sid: str, turn_id: int, current_risk: int,
-                         *, new_risk: bool = False) -> CallSnapshot | None:
+    async def apply_risk(
+        self, call_sid: str, turn_id: int, current_risk: int, *, new_risk: bool = False
+    ) -> CallSnapshot | None:
         if type(current_risk) is not int or not 0 <= current_risk <= 100:
             raise ValueError("Expected a verified risk score in [0, 100]")
 
         return await self._apply(call_sid, turn_id, lambda s: (current_risk, new_risk))
 
-    async def apply_classification(self, call_sid: str, result: Classification,
-                                   caller_turns: dict[int, str]) -> CallSnapshot | None:
+    async def apply_classification(
+        self, call_sid: str, result: Classification, caller_turns: dict[int, str]
+    ) -> CallSnapshot | None:
         turns = caller_turns.copy()
         verified = verify(result, result.turn_id, turns)
 
@@ -201,8 +204,12 @@ class CallStateMachine:
 
     async def _apply(self, call_sid, turn_id, evaluate):
         def apply(s, digest, pipe, key):
-            if (type(turn_id) is not int or turn_id != s.turn_id or turn_id <= s.assessed_turn
-                    or s.state == CallState.MESSAGE_CLOSED):
+            if (
+                type(turn_id) is not int
+                or turn_id != s.turn_id
+                or turn_id <= s.assessed_turn
+                or s.state == CallState.MESSAGE_CLOSED
+            ):
                 return None
             current_risk, new_risk = evaluate(s)
             increased = current_risk > s.current_risk
@@ -221,8 +228,12 @@ class CallStateMachine:
         token = secrets.token_urlsafe(32)
 
         def issue(s, digest, pipe, key):
-            if (s.peak_risk >= 70 or s.turn_id != s.assessed_turn or not s.assessed_turn
-                    or s.state in (CallState.MESSAGE_CLOSED, CallState.APPROVED_TRANSFER)):
+            if (
+                s.peak_risk >= 70
+                or s.turn_id != s.assessed_turn
+                or not s.assessed_turn
+                or s.state in (CallState.MESSAGE_CLOSED, CallState.APPROVED_TRANSFER)
+            ):
                 raise ValueError("Call is ineligible for approval")
             pipe.set(key, hashlib.sha256(token.encode()).hexdigest(), ex=self.token_ttl)
             s.state = CallState.AWAITING_APPROVAL
@@ -237,8 +248,12 @@ class CallStateMachine:
         candidate = hashlib.sha256(token.encode()).hexdigest()
 
         def redeem(s, digest, pipe, key):
-            if (s.state != CallState.AWAITING_APPROVAL or s.assessed_turn != s.turn_id
-                    or s.peak_risk >= 70 or digest is None):
+            if (
+                s.state != CallState.AWAITING_APPROVAL
+                or s.assessed_turn != s.turn_id
+                or s.peak_risk >= 70
+                or digest is None
+            ):
                 return False
             stored = digest.decode() if isinstance(digest, bytes) else digest
             if not hmac.compare_digest(candidate, stored):
@@ -281,9 +296,11 @@ class CallStateMachine:
 
         await self._update(call_sid, release)
 
-    async def close_message(self, call_sid: str, *, relay_id: str | None = None,
-                            unless_rose: bool = False, external: bool = False) -> CallSnapshot | None:
+    async def close_message(
+        self, call_sid: str, *, relay_id: str | None = None, unless_rose: bool = False, external: bool = False
+    ) -> CallSnapshot | None:
         """`external=True`: Twilio reported the call over; returns None if it was already closed."""
+
         def close(s, digest, pipe, key):
             if relay_id is not None and s.relay_id != relay_id:
                 return s

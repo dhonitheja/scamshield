@@ -25,9 +25,12 @@ HIGH_RISK = "pay now, give me your PIN right now"  # PAYMENT 30 + CREDENTIALS 25
 def system(monkeypatch):
     # Shape of test_adversarial.system plus fast timers and an end_call reason recorder.
     for key, value in {
-        "PUBLIC_BASE_URL": "https://demo.test", "TWILIO_AUTH_TOKEN": "test-secret",
-        "CAREGIVER_PHONE_NUMBER": FAMILY, "TWILIO_PHONE_NUMBER": LINE,
-        "SENIOR_PHONE_NUMBER": SENIOR, "DASHBOARD_TOKEN": "test-family",
+        "PUBLIC_BASE_URL": "https://demo.test",
+        "TWILIO_AUTH_TOKEN": "test-secret",
+        "CAREGIVER_PHONE_NUMBER": FAMILY,
+        "TWILIO_PHONE_NUMBER": LINE,
+        "SENIOR_PHONE_NUMBER": SENIOR,
+        "DASHBOARD_TOKEN": "test-family",
     }.items():
         monkeypatch.setenv(key, value)
     machine = CallStateMachine(FakeRedis())
@@ -43,9 +46,12 @@ def system(monkeypatch):
     monkeypatch.setattr(ws_relay, "SILENCE_SECONDS", 3)
 
     async def high_risk(turn, turns):
-        return classification(turn, (Category.PAYMENT, turn, "pay now"),
-                              (Category.CREDENTIALS, turn, "give me your PIN"),
-                              (Category.URGENCY, turn, "right now"))
+        return classification(
+            turn,
+            (Category.PAYMENT, turn, "pay now"),
+            (Category.CREDENTIALS, turn, "give me your PIN"),
+            (Category.URGENCY, turn, "right now"),
+        )
 
     async def stall(history, **_):
         yield "unused"

@@ -22,6 +22,7 @@ def test_default_deadline_reconnect_reenable_and_hard_max(monkeypatch):
     now = [1000]
     monkeypatch.setattr(state_machine, "time", SimpleNamespace(time=lambda: now[0]))
     monkeypatch.delenv("ROSE_DURATION_SECONDS", raising=False)
+
     async def scenario():
         machine = CallStateMachine(FakeRedis())
         await containment(machine)
@@ -35,6 +36,7 @@ def test_default_deadline_reconnect_reenable_and_hard_max(monkeypatch):
         now[0] = 1600
         with pytest.raises(ValueError):
             await machine.set_rose("A", enabled=False)
+
     asyncio.run(scenario())
 
 
@@ -48,6 +50,7 @@ def test_rose_only_for_active_high_risk():
         await machine.close_message("A")
         with pytest.raises(ValueError):
             await machine.set_rose("A", enabled=True)
+
     asyncio.run(scenario())
 
 
@@ -85,8 +88,8 @@ def test_deadline_ends_call_during_generation(monkeypatch):
             assert ws.receive_json()["token"] == "May I ask"
             assert ws.receive_json() == {"type": "end"}
             from starlette.websockets import WebSocketDisconnect
+
             with pytest.raises(WebSocketDisconnect):
                 ws.receive_json()
         finish.assert_called_once_with("A", status="completed")
         assert client.portal.call(machine.snapshot, "A").state == "MESSAGE_CLOSED"
-

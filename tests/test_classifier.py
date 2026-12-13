@@ -13,14 +13,23 @@ from backend.app.state_machine import CallStateMachine
 
 
 def report(turn, *signals):
-    return Classification(turn_id=turn, policy_version=POLICY_VERSION, uncertainty_note="Uncertain identity",
-                          signals=[Signal(category=c, turn_id=t, quote=q) for c, t, q in signals])
+    return Classification(
+        turn_id=turn,
+        policy_version=POLICY_VERSION,
+        uncertainty_note="Uncertain identity",
+        signals=[Signal(category=c, turn_id=t, quote=q) for c, t, q in signals],
+    )
 
 
 def test_classifier_verifies_only_nonempty_quotes_in_cited_turn(monkeypatch):
-    result = report(2, (Category.PAYMENT, 1, "GIFT card"), (Category.SECRECY, 2, "gift card"),
-                    (Category.URGENCY, 3, "now"), (Category.REMOTE, 1, "  "),
-                    (Category.AUTHORITY, 2, "fabricated"))
+    result = report(
+        2,
+        (Category.PAYMENT, 1, "GIFT card"),
+        (Category.SECRECY, 2, "gift card"),
+        (Category.URGENCY, 3, "now"),
+        (Category.REMOTE, 1, "  "),
+        (Category.AUTHORITY, 2, "fabricated"),
+    )
     provider = MagicMock()
     provider.messages.parse = AsyncMock(return_value=SimpleNamespace(parsed_output=result, stop_reason="end_turn"))
     factory = MagicMock()
@@ -59,8 +68,9 @@ def test_v1_policy_result_rejected():
 def test_verify_against_redacted_turn():
     turns = {1: redact("my code is 048279")}
     assert turns == {1: "my code is [redacted]"}
-    result = verify(report(1, (Category.URGENCY, 1, "code is [redacted]"),
-                         (Category.CREDENTIALS, 1, "048279")), 1, turns)
+    result = verify(
+        report(1, (Category.URGENCY, 1, "code is [redacted]"), (Category.CREDENTIALS, 1, "048279")), 1, turns
+    )
     assert result == report(1, (Category.URGENCY, 1, "code is [redacted]"))
 
 
@@ -74,8 +84,13 @@ def test_verified_categories_dedup_cap_and_reevaluation():
         assert (await m.apply_classification("call", first, turns)).current_risk == 25
         await m.begin_turn("call")
         turns[2] = "claim two"
-        second = report(2, (Category.AUTHORITY, 1, "one"), (Category.AUTHORITY, 2, "two"),
-                        (Category.PAYMENT, 2, "two"), (Category.SECRECY, 2, "invented"))
+        second = report(
+            2,
+            (Category.AUTHORITY, 1, "one"),
+            (Category.AUTHORITY, 2, "two"),
+            (Category.PAYMENT, 2, "two"),
+            (Category.SECRECY, 2, "invented"),
+        )
         assert (await m.apply_classification("call", second, turns)).current_risk == 55
         await m.begin_turn("call")
         turns[3] = "claim three"

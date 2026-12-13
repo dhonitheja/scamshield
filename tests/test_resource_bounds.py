@@ -27,9 +27,12 @@ DASHBOARD = {"Authorization": "Bearer test-family"}
 def env(monkeypatch):
     # Env shape of test_status_callback.system; Twilio REST and the LLMs are always stubbed.
     for key, value in {
-        "PUBLIC_BASE_URL": "https://demo.test", "TWILIO_AUTH_TOKEN": "test-secret",
-        "CAREGIVER_PHONE_NUMBER": FAMILY, "TWILIO_PHONE_NUMBER": LINE,
-        "SENIOR_PHONE_NUMBER": SENIOR, "DASHBOARD_TOKEN": "test-family",
+        "PUBLIC_BASE_URL": "https://demo.test",
+        "TWILIO_AUTH_TOKEN": "test-secret",
+        "CAREGIVER_PHONE_NUMBER": FAMILY,
+        "TWILIO_PHONE_NUMBER": LINE,
+        "SENIOR_PHONE_NUMBER": SENIOR,
+        "DASHBOARD_TOKEN": "test-family",
     }.items():
         monkeypatch.setenv(key, value)
     send, update = Mock(), Mock()
@@ -72,8 +75,7 @@ def system(monkeypatch, env):
     machine = CallStateMachine(FakeRedis())
     monkeypatch.setattr(CallStateMachine, "from_env", lambda: machine)
     with TestClient(app) as client:
-        yield SimpleNamespace(client=client, machine=machine, redis=machine.redis, call=client.portal.call,
-                              **vars(env))
+        yield SimpleNamespace(client=client, machine=machine, redis=machine.redis, call=client.portal.call, **vars(env))
 
 
 def status(client, sid, call_status="completed"):
@@ -100,8 +102,9 @@ def stream_payloads(call, redis):
 
 
 def user_transcripts(call, redis):
-    return [p["transcript"]["text"] for p in stream_payloads(call, redis)
-            if p.get("transcript", {}).get("role") == "user"]
+    return [
+        p["transcript"]["text"] for p in stream_payloads(call, redis) if p.get("transcript", {}).get("role") == "user"
+    ]
 
 
 def finish_reply(ws):
@@ -175,8 +178,12 @@ def test_dashboard_contention_returns_503(dashboard, monkeypatch):
     hangup_credential = d.client.post("/api/calls/A/token", json={"action": "hangup"}).json()
     before = raw_state(d.call, d.machine.redis, "A"), raw_state(d.call, d.machine.redis, "B")
     watch_failures(monkeypatch)
-    for path, body in (("/api/calls/A/token", {"action": "hangup"}), ("/api/calls/A/token", {"action": "transfer"}),
-                       ("/api/calls/A/transfer", {"token": "x"}), ("/api/calls/B/rose", {"enabled": True})):
+    for path, body in (
+        ("/api/calls/A/token", {"action": "hangup"}),
+        ("/api/calls/A/token", {"action": "transfer"}),
+        ("/api/calls/A/transfer", {"token": "x"}),
+        ("/api/calls/B/rose", {"enabled": True}),
+    ):
         response = d.client.post(path, json=body)
         assert response.status_code == 503, path
         assert response.headers["Retry-After"] == "1"

@@ -25,10 +25,16 @@ def dashboard(monkeypatch):
         app.dependency_overrides.pop(api.get_machine)
 
 
-@pytest.mark.parametrize("path,method", [
-    ("/events", "get"), ("/calls/A/token", "post"), ("/calls/A/transfer", "post"),
-    ("/calls/A/hangup", "post"), ("/calls/A/rose", "post"),
-])
+@pytest.mark.parametrize(
+    "path,method",
+    [
+        ("/events", "get"),
+        ("/calls/A/token", "post"),
+        ("/calls/A/transfer", "post"),
+        ("/calls/A/hangup", "post"),
+        ("/calls/A/rose", "post"),
+    ],
+)
 def test_dashboard_auth_precedes_actions(dashboard, path, method):
     client, _ = dashboard
     assert getattr(client, method)("/api" + path, headers={"Authorization": ""}).status_code == 401
@@ -47,8 +53,13 @@ def test_redacted_stream_and_resume():
         snapshot = CallSnapshot(current_risk=15, peak_risk=75, turn_id=2)
         signal = Signal(category=Category.CREDENTIALS, turn_id=2, quote="code 12 34 56")
         for role in ("user", "assistant"):
-            await api.publish_call(machine, "A", snapshot, transcript={
-                "role": role, "text": "code 12 34 56, email a@bank.example"}, evidence=[signal])
+            await api.publish_call(
+                machine,
+                "A",
+                snapshot,
+                transcript={"role": role, "text": "code 12 34 56, email a@bank.example"},
+                evidence=[signal],
+            )
         stream = api.stream_events(machine.redis, "0-0")
         first = await anext(stream)
         await stream.aclose()
@@ -61,11 +72,13 @@ def test_redacted_stream_and_resume():
         assert payload["evidence"][0]["quote"] == "code [redacted]"
         assert (payload["current_risk"], payload["peak_risk"]) == (15, 75)
         assert "12 34 56" not in repr(await machine.redis.xrange(api.STREAM))
+
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("private", ["123-45-6789", "4111 1111 1111 1111", "9821", "12345678",
-                                      "123456789012", "(312) 555-0123"])
+@pytest.mark.parametrize(
+    "private", ["123-45-6789", "4111 1111 1111 1111", "9821", "12345678", "123456789012", "(312) 555-0123"]
+)
 def test_redaction(private):
     assert redact(f"Number {private}.") == "Number [redacted]."
 
@@ -95,4 +108,3 @@ def test_rose_control_and_rejection(dashboard, monkeypatch):
     monkeypatch.setattr(machine, "set_rose", change, raising=False)
     assert client.post("/api/calls/A/rose", json={"enabled": True}).status_code == 204
     assert client.post("/api/calls/A/rose", json={"enabled": False}).status_code == 409
-
