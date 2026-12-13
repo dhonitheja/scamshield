@@ -95,7 +95,7 @@ Call your Twilio number from a phone that isn't the caregiver's, with the dashbo
 ## Tests
 
 ```powershell
-.venv\Scripts\python -m pytest -q --cov    # 211 backend tests, coverage gate 80% (about 97%)
+.venv\Scripts\python -m pytest -q --cov    # 213 backend tests, coverage gate 80% (about 97%)
 cd dashboard; npm test                     # caregiver-action integration tests (Vitest)
 .venv\Scripts\ruff check .; .venv\Scripts\ruff format --check .; .venv\Scripts\mypy
 ```

@@ -60,6 +60,10 @@ class StateContention(RedisError):
     """WATCH lost MAX_WATCH_RETRIES times; nothing was committed."""
 
 
+class TransferInFlight(ValueError):
+    """begin_turn refused because the call is APPROVED_TRANSFER, decided inside the same transaction."""
+
+
 def call_state_ttl() -> int:
     value = int(os.getenv("CALL_STATE_TTL_SECONDS", "86400"))
     if value <= 600:  # must outlive the 600 s Rose budget (ADR-008)
@@ -167,10 +171,10 @@ class CallStateMachine:
 
     async def begin_turn(self, call_sid: str, *, relay_id: str | None = None) -> int:
         def advance(s, digest, pipe, key):
-            if s.state in (CallState.MESSAGE_CLOSED, CallState.APPROVED_TRANSFER) or (
-                relay_id is not None and relay_id != s.relay_id
-            ):
+            if s.state == CallState.MESSAGE_CLOSED or (relay_id is not None and relay_id != s.relay_id):
                 raise ValueError("Relay is no longer active")
+            if s.state == CallState.APPROVED_TRANSFER:
+                raise TransferInFlight("Transfer in flight")
             s.turn_id += 1
             return s.turn_id
 

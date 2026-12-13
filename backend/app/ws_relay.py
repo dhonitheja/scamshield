@@ -18,7 +18,7 @@ from .logging_setup import call_ref
 from .personas import GREETING, ROSE_PROMPT, SCREENER_PROMPT
 from .twilio_webhooks import notify_risk, twilio_call, update_call
 from .security import redact, valid_ws_signature
-from .state_machine import CallState, CallStateMachine
+from .state_machine import CallState, CallStateMachine, TransferInFlight
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -305,11 +305,10 @@ async def relay(ws: WebSocket) -> None:
                             reply = None
                             try:
                                 turn_id = await machine.begin_turn(sid, relay_id=relay_id)
-                            except ValueError:
-                                # Transfer in flight: Twilio swaps this session for the <Dial>; closing first would
-                                # drop the call. Bounded, so a transfer that never completes still ends the session.
-                                if (await machine.snapshot(sid)).state != CallState.APPROVED_TRANSFER:
-                                    raise
+                            except TransferInFlight:
+                                # Twilio swaps this session for the <Dial>; closing first would drop the call.
+                                # Bounded, so a transfer that never completes still ends the session. The reason
+                                # comes from begin_turn's own transaction: re-reading state raced a transfer revert.
                                 if transfer_since is None:
                                     transfer_since = loop.time()
                                 if loop.time() - transfer_since > TRANSFER_GRACE_SECONDS:

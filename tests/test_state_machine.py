@@ -410,3 +410,26 @@ def test_approval_ttl_bounds_rejected(ttl):
 @pytest.mark.parametrize("ttl", [1, 300])
 def test_approval_ttl_bounds_accepted(ttl):
     assert CallStateMachine(FakeRedis(), token_ttl=ttl).token_ttl == ttl
+
+
+# The relay used to re-read state after a refused turn; a transfer revert in between dropped the call (1008).
+# The refusal reason now comes from begin_turn's own transaction.
+def test_begin_turn_reports_transfer_in_flight_atomically():
+    from backend.app.state_machine import TransferInFlight
+
+    async def scenario():
+        machine = CallStateMachine(FakeRedis())
+        await machine.attach("CA1", "relay")
+        await machine.apply_risk("CA1", await machine.begin_turn("CA1", relay_id="relay"), 10)
+        token = await machine.issue_approval("CA1")
+        assert await machine.approve_transfer("CA1", token, authenticated=True)
+        with pytest.raises(TransferInFlight):
+            await machine.begin_turn("CA1", relay_id="relay")
+        await machine.cancel_transfer("CA1")
+        assert await machine.begin_turn("CA1", relay_id="relay") == 2  # the refused turn committed nothing
+        await machine.close_message("CA1")
+        with pytest.raises(ValueError) as closed:
+            await machine.begin_turn("CA1", relay_id="relay")
+        assert not isinstance(closed.value, TransferInFlight)
+
+    asyncio.run(scenario())

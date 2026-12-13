@@ -13,6 +13,10 @@ All notable changes to ScamShield are documented here. The format follows
 - Redaction masks runs of 4+ spoken or comma-separated digits ("four one one one", "4, 1, 1, 1") before storage, logs, SMS and SSE (NFR-002.7).
 - Tests for previously untested refusal paths: Rose cumulative 600 s budget and invalid durations (FR-011.6), approval TTL bounds 1-300 s (FR-007.2), malformed ConversationRelay frames close with 1008 (FR-002).
 
+### Fixed
+- SMS commands copied with the alert's trailing period (`HANGUP C159A1DC22.`, `APPROVE <code> <token>.`) were silently ignored, so a caregiver's hangup did nothing. Trailing sentence punctuation is now stripped.
+- A caller speaking at the moment a failed transfer was reverted could drop the call (1008): the relay re-read state after `begin_turn` refused the turn. `begin_turn` now raises `TransferInFlight` from inside its own transaction.
+
 ### Changed
 - The greeting now says the caller is talking to an automated call assistant (AI disclosure).
 - One process-wide Anthropic client serves the screener and the classifier, reusing pooled connections instead of a new TLS handshake per call.
