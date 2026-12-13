@@ -5,7 +5,7 @@ type: "functional"
 priority: "P0"
 status: "accepted"
 implementation_status: "implemented"
-version: "1.1"
+version: "1.2"
 created: "2026-12-11"
 author: "requirement-author-agent"
 reviewer: "requirement-reviewer-agent"
@@ -56,8 +56,10 @@ The Twilio REST client SHALL be built from `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH
 
 **Acceptance Criteria:**
 - AC-1: A Twilio REST failure (including timeout or unset `TWILIO_ACCOUNT_SID`) on dashboard transfer or hangup returns 502, never 404 or an unhandled 500 (tests/test_twilio_failures.py). The credential stays consumed; a failed hangup leaves the state closed; transfer is attempted once.
+- AC-2: After a failed transfer the state is the risk-derived SCREENING/REVIEW (not `APPROVED_TRANSFER`), a new approval can be issued, and a retry succeeds (PLAN-010).
+- AC-3: After a successful transfer update the dashboard receives an `APPROVED_TRANSFER` event; a publish failure there is suppressed and does not change the 204.
 
-Known gap: a missing `SENIOR_PHONE_NUMBER` on the dashboard transfer still returns 500 (nothing consumed; still open: not addressed by PLAN-005). A failed transfer leaves the state `APPROVED_TRANSFER` with the token consumed.
+Known gap: a missing `SENIOR_PHONE_NUMBER` on the dashboard transfer still returns 500 (nothing consumed; still open: not addressed by PLAN-005). A failed transfer keeps the token consumed but reverts the state (`cancel_transfer`) from `APPROVED_TRANSFER` to the risk-derived SCREENING/REVIEW and publishes it, so screening continues and a new approval can be issued (PLAN-010; `tests/test_twilio_failures.py::test_dashboard_transfer_failure_resumes_screening_and_retry_succeeds`). Known gap (W-2): a read timeout after Twilio already applied the `<Dial>` looks like a failure, so a quick retry can dial the senior twice.
 
 ## Traceability
 | Sub-req | Test file | Source reference |

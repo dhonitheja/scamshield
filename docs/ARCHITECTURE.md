@@ -32,9 +32,9 @@ Weights are 30 for suspicious payment, 25 each for authority impersonation, fami
 
 ## Caregiver controls and call lifetime
 
-Redis WATCH/MULTI transactions serialize updates to each call snapshot and transfer credential, retried at most 10 times before failing with a contention error. A reconnect supersedes earlier relay work and invalidates an outstanding approval. Approval issuance puts an eligible call into `AWAITING_APPROVAL`. Redemption checks the SID-bound digest, expiry, current assessed turn and peak risk, then consumes the credential and sets `APPROVED_TRANSFER`. New evidence or increasing risk invalidates an outstanding approval. All transfers dial `SENIOR_PHONE_NUMBER`.
+Redis WATCH/MULTI transactions serialize updates to each call snapshot and transfer credential, retried at most 10 times before failing with a contention error. A reconnect supersedes earlier relay work and invalidates an outstanding approval. Approval issuance puts an eligible call into `AWAITING_APPROVAL`. Redemption checks the SID-bound digest, expiry, current assessed turn and peak risk, then consumes the credential and sets `APPROVED_TRANSFER`. If the Twilio update then fails, the call reverts to its risk-derived `SCREENING` or `REVIEW` state (the credential stays consumed) so the caregiver can retry with a new approval. While `APPROVED_TRANSFER` is set the relay skips final caller prompts (no reply, no error) so Twilio can swap in the `<Dial>`, for at most 10 seconds (`TRANSFER_GRACE_SECONDS`) before the session closes; caller speech in that window is not assessed or transcribed. New evidence or increasing risk invalidates an outstanding approval. All transfers dial `SENIOR_PHONE_NUMBER`.
 
-The dashboard authenticates with a bearer token. For transfer or hangup it first requests a single-use action credential for the selected call. SMS commands require a signed form from the configured caregiver number addressed to the configured Twilio number. Every alert includes a short-lived call code for `HANGUP <call-code>`. An eligible Review alert also offers `APPROVE <call-code> <token>`. The default credential lifetime is 120 seconds. END, STOP and CANCEL are never call controls. Alert reservations occur before sending, so a delivery failure that occurs before Twilio accepts the message releases the reservation and a later assessed turn can send again (a duplicate is possible after an ambiguous timeout). An Urgent SMS whose send failed is lost if the caller goes silent before another assessed turn.
+The dashboard authenticates with a bearer token. Its Next.js server runs with compression off, because gzip buffers the proxied SSE stream and browsers then get no live updates. For transfer or hangup it first requests a single-use action credential for the selected call. SMS commands require a signed form from the configured caregiver number addressed to the configured Twilio number. Every alert includes a short-lived call code for `HANGUP <call-code>`. An eligible Review alert also offers `APPROVE <call-code> <token>`. The default credential lifetime is 120 seconds. END, STOP and CANCEL are never call controls. Alert reservations occur before sending, so a delivery failure that occurs before Twilio accepts the message releases the reservation and a later assessed turn can send again (a duplicate is possible after an ambiguous timeout). An Urgent SMS whose send failed is lost if the caller goes silent before another assessed turn.
 
 Grandma Rose is available only on an active containment relay. The first activation starts a 600-second maximum window. Each activation uses the earlier of its configured deadline and the end of that original window. Disabling Rose before its deadline re-arms a fresh disconnect delay. Rose expiry and the high-risk disconnect share one `end_call` path: it waits up to 5 seconds for pending alerts, closes the state as `MESSAGE_CLOSED` (the disconnect path skips this while Rose is active), cancels playback, sends an end frame and requests Twilio call completion. A Twilio failure is logged by error class only; the state and socket still close. Ordinary silence triggers a reprompt after 15 seconds and ends the relay after a second idle interval. Relay cleanup waits for pending alerts, then closes the owning session's state as `MESSAGE_CLOSED`, so an Urgent claim is not lost to the close race (the wait is bounded at 5 seconds; a failed SMS send releases the alert claim so a later turn can retry, NFR-003).
 
@@ -65,7 +65,7 @@ Use Python 3.11+, Redis with Streams and GETDEL support, Node.js compatible with
 From the repository root on Windows, use the project interpreter and start the backend with Redis running.
 
 ```powershell
-.venv\Scripts\python.exe -m pip install -r requirements-dev.txt   # requirements.txt is runtime only
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt -c constraints.txt   # requirements.txt is runtime only
 .venv\Scripts\python.exe -m pytest -q
 .venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
 ```
@@ -76,6 +76,7 @@ In another terminal, start the dashboard.
 cd dashboard
 npm ci
 npm run dev
+npm test    # vitest; run in CI
 ```
 
 1. Set the number's incoming Voice and Messaging webhooks to POST to `/twilio/voice` and `/twilio/sms` on the public origin. Configure `/twilio/status` for call status callbacks. Open the local dashboard and enter `DASHBOARD_TOKEN`.

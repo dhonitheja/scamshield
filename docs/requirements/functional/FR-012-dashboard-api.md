@@ -5,7 +5,7 @@ type: "functional"
 priority: "P0"
 status: "accepted"
 implementation_status: "implemented"
-version: "1.0"
+version: "1.1"
 created: "2026-12-11"
 author: "requirement-author-agent"
 reviewer: "requirement-reviewer-agent"
@@ -52,6 +52,7 @@ Every `/api/*` route SHALL require `Authorization: Bearer <DASHBOARD_TOKEN>` com
 - AC-1: Hangup token replay or use on another call returns 409.
 - AC-2: Hangup token cannot be issued for a closed call (409).
 - AC-3: Transfer token issuance on an ineligible call returns 409.
+- AC-4: Transfer token issuance publishes the AWAITING_APPROVAL snapshot; `transfer_call` publishes APPROVED_TRANSFER after a successful update, or the reverted state after a failed one (PLAN-010), so the dashboard follows REST actions without waiting for relay activity.
 
 ### FR-012.5: Rose control
 `POST /api/calls/{sid}/rose {enabled: bool}` (strict bool) SHALL call `set_rose`, publish the snapshot, and return 204.

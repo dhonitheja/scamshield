@@ -1,0 +1,118 @@
+// Integration tests for caregiver actions: the real Dashboard component against a scripted backend
+// (fetch is the only seam). Covers sign-in, live SSE updates, transfer/hangup/Rose flows and error handling.
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import Dashboard from "../app/page.js";
+
+const SID = "CA0001";
+let push, requests, routes;
+
+function sse() {
+  let controller;
+  const body = new ReadableStream({ start: c => { controller = c; } });
+  let n = 0;
+  push = event => controller.enqueue(new TextEncoder().encode(
+    `id: 1-${++n}\nevent: call\ndata: ${JSON.stringify({ callSid: SID, turn_id: 1, current_risk: 10, peak_risk: 10,
+      rose_active: false, state: "SCREENING", ...event })}\n\n`));
+  return new Response(body, { status: 200 });
+}
+
+beforeEach(() => {
+  requests = [];
+  routes = {};
+  vi.stubGlobal("fetch", vi.fn(async (url, init = {}) => {
+    requests.push({ url, auth: init.headers?.Authorization, body: init.body && JSON.parse(init.body) });
+    if (url === "/api/events") return init.headers.Authorization === "Bearer good" ? sse() : new Response("", { status: 401 });
+    const handler = routes[url.split("/").pop()];
+    return handler ? handler(JSON.parse(init.body)) : new Response("", { status: 404 });
+  }));
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+async function signIn(token = "good") {
+  render(<Dashboard/>);
+  fireEvent.change(screen.getByLabelText("Caregiver access token"), { target: { value: token } });
+  fireEvent.click(screen.getByRole("button", { name: /open dashboard/i }));
+}
+
+async function liveCall(event = {}) {
+  await signIn();
+  await screen.findByText("Live");
+  await act(async () => push(event));
+  await screen.findByText("Call overview");
+}
+
+const json = (status, data) => new Response(data ? JSON.stringify(data) : null, { status });
+const button = name => screen.getByRole("button", { name });
+const toast = () => screen.getAllByRole("status").at(-1).textContent;
+
+test("rejected access token signs out with a message", async () => {
+  await signIn("bad");
+  await screen.findByText("The caregiver access token was rejected.");
+  expect(screen.getByLabelText("Caregiver access token")).toBeTruthy();
+});
+
+test("approve transfer requests a single-use credential then redeems it with the bearer token", async () => {
+  routes.token = () => json(200, { token: "t1" });
+  routes.transfer = () => json(204);
+  await liveCall();
+  fireEvent.click(button("Approve transfer"));
+  await waitFor(() => expect(toast()).toBe("Transfer approved."));
+  const actions = requests.filter(r => r.url.startsWith("/api/calls/"));
+  expect(actions.map(r => [r.url, r.body])).toEqual([
+    [`/api/calls/${SID}/token`, { action: "transfer" }],
+    [`/api/calls/${SID}/transfer`, { token: "t1" }],
+  ]);
+  expect(actions.every(r => r.auth === "Bearer good")).toBe(true);
+  await act(async () => push({ state: "APPROVED_TRANSFER" }));
+  expect(button("Approve transfer").closest("fieldset").disabled).toBe(true);
+});
+
+test("failed transfer explains that screening continues and controls come back", async () => {
+  routes.token = () => json(200, { token: "t1" });
+  routes.transfer = () => json(502);
+  await liveCall({ current_risk: 45, peak_risk: 45, state: "REVIEW" });
+  fireEvent.click(button("Approve transfer"));
+  await waitFor(() => expect(toast()).toMatch(/could not transfer the call\. Screening continues/));
+  await act(async () => push({ current_risk: 45, peak_risk: 45, state: "REVIEW" }));
+  expect(button("Approve transfer").disabled).toBe(false);
+  expect(button("Approve transfer").closest("fieldset").disabled).toBe(false);
+});
+
+test("expired or stale credential reports the action is unavailable", async () => {
+  routes.token = () => json(409);
+  await liveCall();
+  fireEvent.click(button("Approve transfer"));
+  await waitFor(() => expect(toast()).toBe("This action is no longer available for this call."));
+});
+
+test("busy call state asks the caregiver to retry", async () => {
+  routes.token = () => json(503);
+  await liveCall();
+  fireEvent.click(button("Hang up"));
+  await waitFor(() => expect(toast()).toBe("The call service is busy. Try again in a moment."));
+});
+
+test("high-risk call: transfer disabled, Rose and the auto-disconnect notice shown", async () => {
+  routes.rose = body => { expect(body).toEqual({ enabled: true }); return json(204); };
+  await liveCall({ current_risk: 85, peak_risk: 85, state: "CONTAINMENT" });
+  expect(button("Approve transfer").disabled).toBe(true);
+  expect(screen.getByRole("note").textContent).toMatch(/ends automatically after about 45 seconds/);
+  fireEvent.click(button("Start Rose mode"));
+  await waitFor(() => expect(toast()).toBe("Rose mode enabled."));
+  await act(async () => push({ current_risk: 85, peak_risk: 85, state: "CONTAINMENT", rose_active: true }));
+  expect(button("Stop Rose mode")).toBeTruthy();
+  expect(screen.getByRole("note").textContent).toMatch(/Rose mode is on/);
+});
+
+test("hangup confirms and a 401 during an action signs out", async () => {
+  routes.token = () => json(200, { token: "h1" });
+  routes.hangup = () => json(204);
+  await liveCall();
+  fireEvent.click(button("Hang up"));
+  await waitFor(() => expect(toast()).toBe("Hangup confirmed."));
+  routes.token = () => json(401);
+  fireEvent.click(button("Hang up"));
+  await screen.findByText("Sign in again to control this call.");
+  expect(screen.getByLabelText("Caregiver access token")).toBeTruthy();
+});

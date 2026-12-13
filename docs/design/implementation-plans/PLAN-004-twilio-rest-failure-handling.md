@@ -312,14 +312,14 @@ Conventions: `fakeredis.aioredis.FakeRedis`, `asyncio.run` or `client.portal.cal
   - The Review/Urgent band may send more than one SMS if an earlier send failed.
   - A failed `end_call` makes a second `update_call`.
 - **Latency.** The worst-case `end_call` with Twilio stalled is about 2×(4+4) + 0.5 ≈ 16.5 s before `ws.close()`. The state is already closed, and `{"type":"end"}` was already sent (which ends `<Connect>`), so the caller experiences an ended call. A fast 5xx costs about 0.5 s.
-- **Failed transfer leaves `APPROVED_TRANSFER`.** The relay keeps the socket until the next caller prompt. `begin_turn` raises `ValueError`, which gives a 1008 close, and the `finally` closes the state, so the approved caller is dropped rather than connected. This is fail-closed and consistent with ADR-014 (credential consumed), but it is not explicitly decided there. See Ambiguities.
+- **(Superseded by PLAN-010: the state is now reverted.) Failed transfer leaves `APPROVED_TRANSFER`.** The relay keeps the socket until the next caller prompt. `begin_turn` raises `ValueError`, which gives a 1008 close, and the `finally` closes the state, so the approved caller is dropped rather than connected. This is fail-closed and consistent with ADR-014 (credential consumed), but it is not explicitly decided there. See Ambiguities.
 - **Urgent lost if the caller goes silent.** The release only helps if another assessed turn happens before the disconnect or silence end. Accepted under ADR-014 ("a later turn can retry").
 - **Global logger level.** `twilio.http_client` is pinned at import. Harmless, but it is process-wide.
 - **Platform:** none (pure Python; the thread timeout comes from `requests`).
 
 ## Ambiguities for the orchestrator
 1. Dashboard hangup failure is mapped to 502 (decision 8). CS-007 item 3 only names transfer. The alternative is 204 because the state is closed, but 502 was chosen because it is honest.
-2. After a failed transfer the state stays `APPROVED_TRANSFER`. Closing it explicitly (`close_message`) is not in ADR-014. The plan leaves the state as is and documents the de facto drop on the next prompt.
+2. After a failed transfer the state stays `APPROVED_TRANSFER`. Closing it explicitly (`close_message`) is not in ADR-014. The plan leaves the state as is and documents the de facto drop on the next prompt. RESOLVED in PLAN-010: `cancel_transfer` reverts the state to SCREENING/REVIEW after a failed transfer and the relay skips caller turns during the transfer window (ADR-014 v1.1).
 3. A missing `SENIOR_PHONE_NUMBER` on the **dashboard** transfer still raises `RuntimeError`, which gives a 500 (out of scope: the ask covered `/twilio/sms`). Nothing is consumed. Mapping it to 502 would mean adding `RuntimeError` to `call_errors`, which is too broad. It is left as a known drift for the ADR-016 run (FR-010.5 "distinct configuration error").
 4. `TWILIO_TIMEOUT_SECONDS = 4` is a code constant, not env. Say so if an env knob is wanted.
 

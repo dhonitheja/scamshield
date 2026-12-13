@@ -5,7 +5,7 @@ type: "functional"
 priority: "P0"
 status: "accepted"
 implementation_status: "implemented"
-version: "1.0"
+version: "1.1"
 created: "2026-12-11"
 author: "requirement-author-agent"
 reviewer: "requirement-reviewer-agent"
@@ -45,6 +45,7 @@ For each non-blank `prompt` with `last: true` the server SHALL cancel any in-fli
 - AC-1: Only `last: true` prompts invoke the classifier.
 - AC-2: LLM history contains `redact(prompt)`, never digits runs/phones/emails in the clear.
 - AC-3: Non-string `voicePrompt` closes 1008.
+- AC-4: A final prompt while the state is APPROVED_TRANSFER is skipped (no reply, no error) so Twilio can swap in the `<Dial>`; any in-flight reply is cancelled and reset. After `TRANSFER_GRACE_SECONDS` (10, above the 4 s REST timeout) of skipping, the 1008 close applies (PLAN-010; `tests/test_ws_relay.py::test_caller_turn_during_transfer_keeps_session_open`, `::test_caller_turn_during_transfer_with_reply_in_flight`, `::test_stuck_transfer_ends_session_after_grace`). Known gap (W-4): caller speech in that window is neither assessed nor transcribed.
 
 ### FR-002.4: Barge-in
 On `interrupt` the server SHALL cancel the active reply and trim the assistant history entry to `utteranceUntilInterrupt` (dropping it if empty).
@@ -86,7 +87,7 @@ There SHALL be at most one reader task and one reply task per socket.
 |---------|-----------|-----------------|
 | FR-002.1 | tests/test_ws_relay.py::test_reject_unauthenticated_upgrade | ws_relay.py:133-135; security.py:52-61 |
 | FR-002.2 | tests/test_ws_relay.py::test_setup_required | ws_relay.py:145-155,213-215 |
-| FR-002.3 | test_relay_verifies_only_final_caller_turns_and_enforces_bands; test_screening_context_redacts_sensitive_numbers | ws_relay.py:216-234 |
+| FR-002.3 | test_relay_verifies_only_final_caller_turns_and_enforces_bands; test_screening_context_redacts_sensitive_numbers; test_caller_turn_during_transfer_keeps_session_open; test_caller_turn_during_transfer_with_reply_in_flight; test_stuck_transfer_ends_session_after_grace | ws_relay.py:216-234 |
 | FR-002.4 | test_interrupt_preserves_only_played_text | ws_relay.py:58-63,204-212 |
 | FR-002.5 | test_idle_caller_gets_one_reprompt_then_session_ends | ws_relay.py:237-245 |
 | FR-002.6 | test_provider_timeout_finishes_turn_and_accepts_next_prompt | ws_relay.py:70-83 |

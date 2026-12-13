@@ -264,6 +264,17 @@ class CallStateMachine:
 
         return await self._update(call_sid, redeem)
 
+    async def cancel_transfer(self, call_sid: str) -> CallSnapshot:
+        """Resume screening after the Twilio transfer update failed. The used credential stays consumed (ADR-014);
+        the caregiver must issue a new one to retry."""
+
+        def revert(s, *_):
+            if s.state == CallState.APPROVED_TRANSFER:
+                s.state = s.risk_state()
+            return s
+
+        return await self._update(call_sid, revert)
+
     async def claim_alert(self, call_sid: str, band: str) -> bool:
         """Reserve at most one Review and one Urgent notification per call."""
         if band not in ("Review", "Urgent"):

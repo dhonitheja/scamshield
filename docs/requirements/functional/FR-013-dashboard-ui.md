@@ -5,12 +5,12 @@ type: "functional"
 priority: "P1"
 status: "accepted"
 implementation_status: "implemented"
-version: "1.1"
+version: "1.2"
 created: "2026-12-11"
 author: "requirement-author-agent"
 reviewer: "requirement-reviewer-agent"
 source_files: ["dashboard/app/page.js", "dashboard/next.config.mjs"]
-test_files: []
+test_files: ["dashboard/tests/caregiver-actions.test.jsx", "dashboard/tests/next-config.test.js"]
 depends_on: ["FR-012"]
 implements: ["US-012", "US-013"]
 spec_refs: ["IDEA.md §4 (caregiver controls)"]
@@ -50,6 +50,7 @@ The UI SHALL provide Approve transfer, Start/Stop Rose mode, and Hang up. Contro
 **Acceptance Criteria:**
 - AC-1: Transfer/hangup first request a token then post it; one operation at a time.
 - AC-2: A 409 shows "This action is no longer available for this call."
+- AC-3: A 502 shows a transfer-specific message (screening continues, try again) or a hangup-specific one (check the call before trying again); a 503 shows "The call service is busy. Try again in a moment."; a 401 signs the user out (`dashboard/tests/caregiver-actions.test.jsx`, PLAN-010).
 
 ### FR-013.5: Backend origin
 The dashboard SHALL proxy `/api/*` to `BACKEND_ORIGIN` (default `http://127.0.0.1:8000`) via `next.config.mjs` rewrites.
@@ -57,12 +58,13 @@ The dashboard SHALL proxy `/api/*` to `BACKEND_ORIGIN` (default `http://127.0.0.
 **Acceptance Criteria:**
 - AC-1: With `BACKEND_ORIGIN` unset, `/api/*` is rewritten to `http://127.0.0.1:8000`.
 - AC-2: With `BACKEND_ORIGIN` set, that origin is used.
+- AC-3: `compress: false` in `next.config.mjs`. Gzip buffers the proxied `/api/events` SSE stream, so browsers (which always accept gzip) got no live updates; found live and verified by A/B (`dashboard/tests/next-config.test.js`).
 
 ## Traceability
 | Sub-req | Test file | Source reference |
 |---------|-----------|-----------------|
-| FR-013.1 | none (no dashboard tests) | page.js:55-76,149-162 |
+| FR-013.1 | none (dashboard tests cover controls and config only) | page.js:55-76,149-162 |
 | FR-013.2 | none | page.js:30-52,78-115 |
 | FR-013.3 | none | page.js:164-195 |
-| FR-013.4 | none | page.js:117-147,180-185 |
-| FR-013.5 | none | next.config.mjs |
+| FR-013.4 | dashboard/tests/caregiver-actions.test.jsx (7 tests: rejected token, transfer happy path with credential order and bearer, transfer 502 recovery, 409, 503, high-risk Rose and notice, hangup and 401 sign-out) | page.js:117-147,180-185 |
+| FR-013.5 | dashboard/tests/next-config.test.js (compression off; rewrite defaults untested) | next.config.mjs |

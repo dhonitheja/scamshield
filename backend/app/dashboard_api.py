@@ -87,6 +87,7 @@ async def issue_token(sid: str, body: TokenRequest, response: Response, machine=
     with call_errors():
         if body.action == "transfer":
             token = await machine.issue_approval(sid)
+            await publish_call(machine, sid, await machine.snapshot(sid))
         else:
             snapshot = await machine.snapshot(sid)
             if snapshot.state == CallState.MESSAGE_CLOSED:

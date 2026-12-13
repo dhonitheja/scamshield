@@ -3,7 +3,7 @@ id: "CS-009"
 title: "dashboard client: Next.js caregiver UI and API rewrite"
 type: "component-spec"
 status: "approved"
-version: "1.1"
+version: "1.2"
 created: "2026-12-11"
 author: "component-spec-author-agent"
 source_files: ["dashboard/app/page.js", "dashboard/app/layout.js", "dashboard/app/globals.css", "dashboard/next.config.mjs"]
@@ -37,7 +37,8 @@ One client component (`page.js`, `"use client"`) with a token login, a live call
 - **FR-015 (ADR-012).** After FR-015 the Rose button logic goes stale: a contained call is disconnected after the delay, so Rose must be started within the window. Option B was chosen (no `disconnect_at` in the payload, so no countdown): implemented in PLAN-009: a static notice after the controls fieldset says the call ends after about 45 seconds (default setting) unless Rose is started (swapped for the Rose time-limit text while `rose_active`); the Rose button was already enabled while `peak_risk >= 70` and not terminal and is unchanged. Known limit: the relay timer starts when it first sees CONTAINMENT, so the remaining time can be under 45 s; "about" covers this, and a countdown would need rejected option A. Either way `terminal(call)` already disables controls once `MESSAGE_CLOSED` arrives.
 - **FR-014.** The status callback publishes MESSAGE_CLOSED events, so a call ended by the provider turns terminal in the UI with no client change.
 - NFR-008: Next 16.5.1 / React 19.3.1 pinned exact; Node version recorded in CI (ADR-018, `npm ci && npm run build`).
-- Open (not a requirement): the dashboard has no lint or tests.
+- Tests exist (PLAN-010): `dashboard/tests` (vitest, jsdom, @testing-library/react, `npm test`, run in CI) cover the caregiver actions and `next.config.mjs`. Open (not a requirement): the dashboard has no lint.
+- `next.config.mjs` sets `compress: false`: gzip buffers the proxied SSE stream, so browsers got no live updates. `control` maps 502 (transfer vs hangup) and 503 to specific messages.
 
 ## Traceability
 | Requirement | Evidence |

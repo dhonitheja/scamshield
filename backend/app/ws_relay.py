@@ -24,6 +24,7 @@ from .state_machine import CallState, CallStateMachine
 router = APIRouter()
 log = logging.getLogger(__name__)
 SILENCE_SECONDS = 15
+TRANSFER_GRACE_SECONDS = 10  # > Twilio REST timeout (4 s): caller turns are skipped while a transfer is in flight
 RESPONSE_SECONDS = 12
 CONTROL_POLL_SECONDS = 0.25
 MAX_PROMPT_CHARS = 1000  # ~70 s of continuous speech; bounds stored turn, SSE, SMS quote and LLM input
@@ -223,10 +224,13 @@ async def relay(ws: WebSocket) -> None:
         deadline = loop.time() + SILENCE_SECONDS
         control_at = loop.time() + CONTROL_POLL_SECONDS
         reprompted = False
+        transfer_since: float | None = None
         while True:
             if loop.time() >= control_at or (snapshot.rose_active and time.time() >= snapshot.rose_deadline):
                 prior_rose = snapshot.rose_active
                 snapshot = await machine.snapshot(sid)
+                if snapshot.state != CallState.APPROVED_TRANSFER:
+                    transfer_since = None  # a later transfer gets its own grace period
                 if snapshot.relay_id != relay_id or snapshot.state == CallState.MESSAGE_CLOSED:
                     ended = True  # closed elsewhere (hangup_call logs it) or superseded
                     await ws.close()
@@ -300,7 +304,20 @@ async def relay(ws: WebSocket) -> None:
                         reprompted = False
                         if msg.get("last") is True:
                             await cancel(reply)
-                            turn_id = await machine.begin_turn(sid, relay_id=relay_id)
+                            reply = None
+                            try:
+                                turn_id = await machine.begin_turn(sid, relay_id=relay_id)
+                            except ValueError:
+                                # Transfer in flight: Twilio swaps this session for the <Dial>; closing first would
+                                # drop the call. Bounded, so a transfer that never completes still ends the session.
+                                if (await machine.snapshot(sid)).state != CallState.APPROVED_TRANSFER:
+                                    raise
+                                if transfer_since is None:
+                                    transfer_since = loop.time()
+                                if loop.time() - transfer_since > TRANSFER_GRACE_SECONDS:
+                                    raise
+                                continue
+                            transfer_since = None
                             await cancel(assessment)
                             # Redact before truncating so a cut number can't leave an unredacted fragment.
                             clean = clean_prompt(prompt)

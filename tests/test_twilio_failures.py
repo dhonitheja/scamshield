@@ -2,6 +2,7 @@
 transfer is never retried, a failed alert send releases its claim, and logs carry class names only."""
 
 import asyncio
+import json
 import logging
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -17,6 +18,7 @@ from backend.app import twilio_webhooks as hooks
 from backend.app import ws_relay
 from backend.app.classifier import Category, Signal
 from backend.app.main import app
+from backend.app.events import STREAM
 from backend.app.state_machine import CallState, CallStateMachine
 from test_disconnect import contained, fake_ws
 from test_twilio_webhooks import commands
@@ -146,7 +148,7 @@ def test_sms_hangup_retries_then_closes(family, make_exc):
 
 
 # NFR-003.6, ADR-014 (transfer never retried), FR-009.6 AC-1: a failed SMS APPROVE returns empty TwiML after one
-# attempt; the token is consumed and the state is APPROVED_TRANSFER (orchestrator default 2).
+# attempt; the token is consumed and the call returns to its risk state (REVIEW at 45).
 @EXCS
 def test_sms_approve_failure_empty_twiml_token_consumed(family, make_exc):
     assert family.alert("CA1", 45) is None
@@ -155,7 +157,7 @@ def test_sms_approve_failure_empty_twiml_token_consumed(family, make_exc):
     family.update.side_effect = make_exc()
     assert empty_twiml(family.sms(f"APPROVE {code} {token}"))
     assert family.update.call_count == 1
-    assert family.snapshot("CA1").state == CallState.APPROVED_TRANSFER
+    assert family.snapshot("CA1").state == CallState.REVIEW  # screening resumes; caller turns are not blocked
     assert family.approve("CA1", token) is False
 
 
@@ -326,3 +328,21 @@ def test_failure_logs_carry_no_pii(family, caplog):
     assert "event=twilio_error" in caplog.text and "http_status=404" in caplog.text
     for secret in ("+1415555000", "CA1", "CA2", "secret", "Traceback", hangup_code, approve_code, token):
         assert secret not in caplog.text
+
+
+# Transfer failure recovery: a failed dashboard transfer returns the call to its risk state, publishes each state
+# change to the dashboard stream, and a freshly issued credential can retry the transfer.
+def test_dashboard_transfer_failure_resumes_screening_and_retry_succeeds(family):
+    family.alert("CA1", 45)
+    token = family.api("/api/calls/CA1/token", {"action": "transfer"}).json()["token"]
+    family.update.side_effect = rest_error()
+    assert family.api("/api/calls/CA1/transfer", {"token": token}).status_code == 502
+    assert family.snapshot("CA1").state == CallState.REVIEW
+    family.update.side_effect = None
+    retry = family.api("/api/calls/CA1/token", {"action": "transfer"}).json()["token"]
+    assert family.api("/api/calls/CA1/transfer", {"token": retry}).status_code == 204
+    assert family.update.call_count == 2
+    assert family.snapshot("CA1").state == CallState.APPROVED_TRANSFER
+    entries = family.run(family.machine.redis.xrange, STREAM)
+    states = [json.loads(fields[b"event"])["state"] for _, fields in entries]
+    assert states == ["AWAITING_APPROVAL", "REVIEW", "AWAITING_APPROVAL", "APPROVED_TRANSFER"]

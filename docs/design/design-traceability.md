@@ -27,7 +27,7 @@ Source: CS/DI frontmatter (`satisfies_fr`, `satisfies_nfr`, `constrained_by_adrs
 | FR-010 transfer/hangup | CS-006, CS-007 | DI-001 | ADR-001, ADR-006, ADR-014 | twilio_webhooks.py `transfer_call`, `hangup_call` |
 | FR-011 Rose | CS-004, CS-005, CS-007, CS-009 | DI-002 | ADR-008 | state_machine.py:97-120 |
 | FR-012 dashboard API | CS-002, CS-007, CS-008, CS-009 | DI-003, DI-004, DI-005 | ADR-009 | dashboard_api.py |
-| FR-013 dashboard UI | CS-009 | DI-004 | ADR-009 | dashboard/app/page.js |
+| FR-013 dashboard UI | CS-009 | DI-004 | ADR-009 | dashboard/app/page.js (tests in dashboard/tests, PLAN-010) |
 | FR-014 status callback | CS-002, CS-004, CS-006, CS-007 | DI-001, DI-005 | ADR-013 | twilio_webhooks.py `status()`, state_machine.py `close_message`, events.py (implemented, PLAN-003) |
 | FR-015 high-risk disconnect | CS-004, CS-005, CS-006, CS-009 | DI-001 | ADR-012, ADR-014 | ws_relay.py, state_machine.py (implemented, PLAN-001); dashboard notice in page.js (PLAN-009); AC-1 "update_call exactly once" holds on the success path (ADR-014 allows a 2nd attempt on failure) |
 

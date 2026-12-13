@@ -4,9 +4,11 @@ import logging
 import os
 import re
 import secrets
+from contextlib import suppress
 from xml.etree import ElementTree as ET
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from redis.exceptions import RedisError
 from twilio.http.http_client import TwilioHttpClient
 from twilio.rest import Client
 
@@ -148,8 +150,16 @@ async def transfer_call(machine, sid, token):
         raise ValueError("Invalid approval")
     root = ET.Element("Response")
     ET.SubElement(root, "Dial").text = number
-    # One attempt: a retry could dial twice. The credential stays consumed on failure (ADR-014).
-    await twilio_call(update_call, sid, twiml=ET.tostring(root, encoding="unicode"))
+    try:
+        # One attempt: a retry could dial twice. The credential stays consumed on failure (ADR-014).
+        await twilio_call(update_call, sid, twiml=ET.tostring(root, encoding="unicode"))
+    except TwilioCallError:
+        # Staying in APPROVED_TRANSFER would block every later caller turn and drop the call; resume screening.
+        with suppress(RedisError):  # keep the Twilio error (502 / empty TwiML); the relay's grace bound still applies
+            await publish_call(machine, sid, await machine.cancel_transfer(sid))
+        raise
+    with suppress(RedisError):  # the call is already transferred; a dashboard publish failure must not 500
+        await publish_call(machine, sid, await machine.snapshot(sid))
 
 
 async def hangup_call(machine, sid):

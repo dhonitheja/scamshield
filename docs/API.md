@@ -72,7 +72,7 @@ Each Review or Urgent alert includes a call code of ten hexadecimal characters. 
 | `HANGUP <call-code>` | Consumes the code, closes call state and requests call completion through Twilio. |
 | `APPROVE <call-code> <token>` | Redeems the call's current transfer credential and instructs Twilio to dial the configured senior number. |
 
-The signed SMS form must come from `CAREGIVER_PHONE_NUMBER` and be addressed to `TWILIO_PHONE_NUMBER`. A mismatch, or an unset or invalid `CAREGIVER_PHONE_NUMBER` or `TWILIO_PHONE_NUMBER`, returns 403 before any code is consumed. If the Twilio update fails after a command is accepted, the response is still empty TwiML: a `HANGUP` code is consumed and the call state is closed (the end is attempted twice), and an `APPROVE` token is consumed with the state left at `APPROVED_TRANSFER` (transfer is attempted once). A missing `SENIOR_PHONE_NUMBER` returns empty TwiML and consumes nothing. Keywords and hexadecimal codes are case-insensitive. Transfer tokens are case-sensitive. The parser splits on whitespace and requires the exact argument count. Unknown commands, expired codes and invalid or replayed credentials return `<Response/>` without a new call update. END, STOP and CANCEL have no application hangup behavior. A 200 acknowledgment alone does not confirm a call action.
+The signed SMS form must come from `CAREGIVER_PHONE_NUMBER` and be addressed to `TWILIO_PHONE_NUMBER`. A mismatch, or an unset or invalid `CAREGIVER_PHONE_NUMBER` or `TWILIO_PHONE_NUMBER`, returns 403 before any code is consumed. If the Twilio update fails after a command is accepted, the response is still empty TwiML: a `HANGUP` code is consumed and the call state is closed (the end is attempted twice), and an `APPROVE` token is consumed with the state reverted to the risk-derived `SCREENING` or `REVIEW` so a new approval can be issued (transfer is attempted once). A missing `SENIOR_PHONE_NUMBER` returns empty TwiML and consumes nothing. Keywords and hexadecimal codes are case-insensitive. Transfer tokens are case-sensitive. The parser splits on whitespace and requires the exact argument count. Unknown commands, expired codes and invalid or replayed credentials return `<Response/>` without a new call update. END, STOP and CANCEL have no application hangup behavior. A 200 acknowledgment alone does not confirm a call action.
 
 ## Dashboard REST
 
@@ -81,7 +81,7 @@ Supply `Authorization: Bearer <DASHBOARD_TOKEN>` on every `/api` request, includ
 | Method and path | Request body | Success |
 | --- | --- | --- |
 | `POST /api/calls/{sid}/token` | `{"action":"transfer"}` or `{"action":"hangup"}` | 200, `{"token":"..."}`, with `Cache-Control: no-store`. |
-| `POST /api/calls/{sid}/transfer` | `{"token":"..."}` | 204 after the Twilio call update. The server supplies the dial destination. 502 if the Twilio update fails (one attempt; the credential is consumed). A missing `SENIOR_PHONE_NUMBER` returns 500. |
+| `POST /api/calls/{sid}/transfer` | `{"token":"..."}` | 204 after the Twilio call update. The server supplies the dial destination. 502 if the Twilio update fails (one attempt; the credential is consumed; the call returns to `SCREENING` or `REVIEW`, so the caregiver can request a new token and retry). A missing `SENIOR_PHONE_NUMBER` returns 500. |
 | `POST /api/calls/{sid}/hangup` | `{"token":"..."}` | 204 after closing state and requesting call completion. 502 if the Twilio update fails after two attempts; the state is already closed and the credential consumed. |
 | `POST /api/calls/{sid}/rose` | `{"enabled":true}` or `{"enabled":false}` | 204 after updating the active containment call and publishing its state. |
 
@@ -109,7 +109,7 @@ data: {"callSid":"CA123","state":"REVIEW","turn_id":2,"current_risk":45,"peak_ri
 
 ```
 
-Every call event carries the SID, state, latest turn ID, current and peak scores (0–100), and Rose activity. State values are `SCREENING`, `REVIEW`, `CONTAINMENT`, `AWAITING_APPROVAL`, `APPROVED_TRANSFER` and `MESSAGE_CLOSED`. Events are snapshots published on relay or Rose activity. A REST action does not necessarily publish a distinct event for every intermediate state.
+Every call event carries the SID, state, latest turn ID, current and peak scores (0–100), and Rose activity. State values are `SCREENING`, `REVIEW`, `CONTAINMENT`, `AWAITING_APPROVAL`, `APPROVED_TRANSFER` and `MESSAGE_CLOSED`. Events are snapshots published on relay or Rose activity and by REST actions: a transfer token request publishes `AWAITING_APPROVAL`, a successful transfer update publishes `APPROVED_TRANSFER`, and a failed one publishes the reverted state. A hangup or Rose action publishes its resulting snapshot as before. While a transfer is in flight the relay skips caller turns for up to 10 seconds, so no transcript events appear for them.
 
 A transcript event adds `"transcript":{"role":"user","text":"My PIN is [redacted]"}`, or uses role `assistant`. An assessment event adds an `evidence` array, possibly empty, with a category, cited caller turn ID and redacted quote for each verified signal. Multiple events may share one turn ID. Use the SSE ID to resume. The stream is shared across calls and trimmed to approximately 2,000 entries.
 
