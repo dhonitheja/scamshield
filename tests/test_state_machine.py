@@ -398,3 +398,15 @@ def test_pruned_window_keeps_earlier_evidence():
         assert (later.current_risk, later.peak_risk) == (30, 30)
 
     asyncio.run(scenario())
+
+
+# FR-007.2 AC-2: approval token TTL must be an int in 1-300 s; anything else fails at construction.
+@pytest.mark.parametrize("ttl", [0, 301, -1, 1.5, "120", True])
+def test_approval_ttl_bounds_rejected(ttl):
+    with pytest.raises(ValueError, match="Approval TTL"):
+        CallStateMachine(FakeRedis(), token_ttl=ttl)
+
+
+@pytest.mark.parametrize("ttl", [1, 300])
+def test_approval_ttl_bounds_accepted(ttl):
+    assert CallStateMachine(FakeRedis(), token_ttl=ttl).token_ttl == ttl

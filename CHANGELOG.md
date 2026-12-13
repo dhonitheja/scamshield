@@ -4,6 +4,13 @@ All notable changes to ScamShield are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/) (pre-1.0: minor versions may include behavior changes).
 
+## [Unreleased]
+
+### Added
+- CI `audit` job: `pip-audit` on the pinned `constraints.txt` and `npm audit --omit=dev --audit-level=high` for the dashboard.
+- Dependabot weekly update PRs for pip, npm and GitHub Actions.
+- Tests for previously untested refusal paths: Rose cumulative 600 s budget and invalid durations (FR-011.6), approval TTL bounds 1-300 s (FR-007.2), malformed ConversationRelay frames close with 1008 (FR-002).
+
 ## [0.2.0] - 2026-12-13
 
 First tagged release. Hardening milestone.
