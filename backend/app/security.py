@@ -16,12 +16,17 @@ _SENSITIVE_NUMBER = re.compile(
     r"(?:\+?\d[ .-]*)?\(\d{3}\)[ .-]*\d{3}[ .-]*\d{4}"
     r"|(?<!\d)\d(?:[ .-]?\d){3,}(?!\d)"
 )
+# Speech-to-text often writes numbers as words ("four one one one") or comma-separated digits.
+# Four or more digit tokens in a row are treated as a code; shorter runs stay readable.
+# ponytail: no "double five"/"triple" or tens words ("twenty"); add if transcripts show them.
+_DIGIT = r"(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|\d+)"
+_SPOKEN_NUMBER = re.compile(rf"\b{_DIGIT}(?:[\s,.-]+{_DIGIT}){{3,}}\b", re.IGNORECASE)
 _EMAIL = re.compile(r"[\w.+%-]+@[\w.-]+\.[\w-]+")
 log = logging.getLogger(__name__)
 
 
 def redact(text: str) -> str:
-    return _SENSITIVE_NUMBER.sub("[redacted]", _EMAIL.sub("[redacted]", text))
+    return _SPOKEN_NUMBER.sub("[redacted]", _SENSITIVE_NUMBER.sub("[redacted]", _EMAIL.sub("[redacted]", text)))
 
 
 def require_dashboard(request: Request) -> None:

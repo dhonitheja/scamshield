@@ -8,7 +8,7 @@ ROSE_PROMPT = (
     "You only provide short spoken dialogue. Keep the household and the resident private."
 )
 
-GREETING = "Hello, this is the call screener. May I have your name and the reason for your call?"
+GREETING = "Hello, this is an automated call assistant. May I have your name and the reason for your call?"
 
 SCREENER_PROMPT = (
     "You screen incoming calls for a private household. You have already greeted the caller. "

@@ -32,13 +32,13 @@ def test_classifier_verifies_only_nonempty_quotes_in_cited_turn(monkeypatch):
     )
     provider = MagicMock()
     provider.messages.parse = AsyncMock(return_value=SimpleNamespace(parsed_output=result, stop_reason="end_turn"))
-    factory = MagicMock()
-    factory.return_value.__aenter__.return_value = provider
-    monkeypatch.setattr(classifier, "AsyncAnthropic", factory)
+    provider.with_options.return_value = provider
+    monkeypatch.setattr(classifier, "anthropic_client", lambda: provider)
     monkeypatch.setenv("ANTHROPIC_CLASSIFIER_MODEL", "offline-model")
     verified = asyncio.run(classify_turn(2, {1: "Buy a gift   card.", 2: "Please call back."}))
     assert verified == report(2, (Category.PAYMENT, 1, "GIFT card"))
     assert provider.messages.parse.await_args.kwargs["output_format"] is Classification
+    assert provider.with_options.call_args.kwargs == {"timeout": 8.0}
     # NFR-002.6 / ADR-015: the prompt explains the redaction marker and echoes the v2 policy.
     system = provider.messages.parse.await_args.kwargs["system"]
     assert "[redacted]" in system and POLICY_VERSION in system and "scamshield-v2" in system

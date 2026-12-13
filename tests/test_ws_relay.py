@@ -207,6 +207,25 @@ def test_screening_context_redacts_sensitive_numbers(number):
     assert redact(f"The number is {number}.") == "The number is [redacted]."
 
 
+@pytest.mark.parametrize("spoken", ["four one one one", "Oh, five, two, nine", "4, 1, 1, 1", "nine 8 seven 6 five"])
+def test_spoken_and_comma_separated_codes_redacted(spoken):
+    assert redact(f"The code is {spoken}.") == "The code is [redacted]."
+
+
+@pytest.mark.parametrize("text", ["one or two questions", "one two three", "$4,500,000", "no one, two people"])
+def test_short_number_word_runs_stay_readable(text):
+    assert redact(text) == text
+
+
+def test_anthropic_client_shared_per_process(monkeypatch):
+    from backend.app.classifier import anthropic_client
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    anthropic_client.cache_clear()
+    assert anthropic_client() is anthropic_client()
+    anthropic_client.cache_clear()
+
+
 # US-017 AC-1 / ADR-011: publish_call and notify_risk re-redact already-masked text safely.
 @pytest.mark.parametrize(
     "text",
@@ -219,6 +238,7 @@ def test_screening_context_redacts_sensitive_numbers(number):
         "123-(555) 123-4567",
         "plain text",
         "[redacted] 12 [redacted]",
+        "four one one one",
     ],
 )
 def test_redact_is_idempotent(text):

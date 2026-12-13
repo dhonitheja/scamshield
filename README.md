@@ -95,7 +95,7 @@ Call your Twilio number from a phone that isn't the caregiver's, with the dashbo
 ## Tests
 
 ```powershell
-.venv\Scripts\python -m pytest -q --cov    # 201 backend tests, coverage gate 80% (about 97%)
+.venv\Scripts\python -m pytest -q --cov    # 211 backend tests, coverage gate 80% (about 97%)
 cd dashboard; npm test                     # caregiver-action integration tests (Vitest)
 .venv\Scripts\ruff check .; .venv\Scripts\ruff format --check .; .venv\Scripts\mypy
 ```
@@ -131,4 +131,4 @@ docs/                 requirements, architecture, ADRs and API reference
 
 ## Status
 
-Version 0.2.0. This project was built for the Twilio Voice AI Hackathon and has not been through a production security review. Known gaps are listed in [`CHANGELOG.md`](CHANGELOG.md). They include digits split by commas or spoken as words getting past redaction, and no lint for the dashboard.
+Version 0.2.0. This project was built for the Twilio Voice AI Hackathon and has not been through a production security review. Known gaps are listed in [`CHANGELOG.md`](CHANGELOG.md). They include slash-separated digits and "double five"-style number words getting past redaction, and no lint for the dashboard.

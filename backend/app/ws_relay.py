@@ -9,11 +9,10 @@ from collections.abc import AsyncIterator
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 
-from anthropic import AsyncAnthropic
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from redis.exceptions import RedisError
 
-from .classifier import classify_turn, verify
+from .classifier import anthropic_client, classify_turn, verify
 from .events import publish_call
 from .logging_setup import call_ref
 from .personas import GREETING, ROSE_PROMPT, SCREENER_PROMPT
@@ -64,16 +63,15 @@ History = list[dict[str, str]]
 async def stream_reply(history: History, *, system=SCREENER_PROMPT) -> AsyncIterator[str]:
     # Anthropic conversations start with the first caller turn, after the greeting.
     first_user = next(i for i, turn in enumerate(history) if turn["role"] == "user")
-    async with AsyncAnthropic(max_retries=0) as client:
-        async with client.messages.stream(
-            model=os.environ["ANTHROPIC_MODEL"],
-            max_tokens=120,
-            system=system,
-            messages=history[first_user:],  # type: ignore[arg-type]  # role/content dicts are MessageParam at runtime
-        ) as response:
-            async for token in response.text_stream:
-                if token:
-                    yield token
+    async with anthropic_client().messages.stream(
+        model=os.environ["ANTHROPIC_MODEL"],
+        max_tokens=120,
+        system=system,
+        messages=history[first_user:],  # type: ignore[arg-type]  # role/content dicts are MessageParam at runtime
+    ) as response:
+        async for token in response.text_stream:
+            if token:
+                yield token
 
 
 @dataclass
