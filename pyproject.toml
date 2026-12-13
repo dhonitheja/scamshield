@@ -1,0 +1,36 @@
+[project]
+name = "scamshield"
+version = "0.2.0"
+description = "Twilio ConversationRelay voice agent that screens inbound calls for a senior"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.coverage.run]
+source = ["backend/app"]
+
+[tool.coverage.report]
+fail_under = 80   # Open Decision 1: min(80, floor(first measurement)); measured 96.27% on 2026-12-12
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120          # existing code is written to 120 (backend/app max line = 120)
+extend-exclude = ["build_spec.py", "parallel_team.py", "team_mcp.py", "dashboard", "*.md"]  # ruff 0.17 formats md code fences; docs stay hand-written
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B"]   # Ruff defaults + bugbear; no I/UP/E501 (churn, no bug value)
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Header"]   # FastAPI DI idiom, not a mutable default
+
+[tool.mypy]
+python_version = "3.11"
+files = ["backend/app"]
+warn_unused_ignores = true
+check_untyped_defs = true   # non-strict otherwise (ADR-018); Open Decision 2: 2 findings, annotation-only
+
+[[tool.mypy.overrides]]
+module = ["twilio.*"]
+ignore_missing_imports = true   # twilio 9.x ships no py.typed (verified in .venv)

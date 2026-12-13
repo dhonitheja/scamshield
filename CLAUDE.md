@@ -9,8 +9,13 @@ ScamShield: Twilio ConversationRelay voice agent that screens inbound calls for 
 Python 3.11+. A venv lives at `.venv` (Windows: `.venv\Scripts\python`).
 
 ```sh
-python -m pip install -r requirements.txt
+python -m pip install -r requirements.txt          # runtime only; use requirements-dev.txt for dev (pytest, ruff, mypy)
+python -m pip install -r requirements-dev.txt
+ruff check .
+ruff format .                                         # CI runs `ruff format --check .`
+mypy                                                  # non-strict, backend/app
 python -m pytest -q                                   # full suite (no network, no real Redis)
+python -m pytest -q --cov                             # coverage gate 80% on backend/app
 python -m pytest tests/test_state_machine.py -q       # one file
 python -m pytest tests/test_ws_relay.py -k interrupt  # one test by name
 python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --no-access-log   # access logs are plaintext and include /api/calls/{sid}
@@ -21,7 +26,7 @@ Env vars: `PUBLIC_BASE_URL` (public HTTPS origin, no path), `TWILIO_AUTH_TOKEN`,
 
 Milestone 3 vars: `TWILIO_ACCOUNT_SID`, `TWILIO_PHONE_NUMBER`, `CAREGIVER_PHONE_NUMBER` (only accepted inbound SMS sender; unset = alerts skipped), `SENIOR_PHONE_NUMBER` (transfer `<Dial>` target), `DASHBOARD_TOKEN` (bearer for `/api/*`; unset = 401, fail-closed), `ROSE_DURATION_SECONDS` (default 120), `DISCONNECT_DELAY_SECONDS` (default 45, valid 5-300; invalid value fails at import), `CALL_STATE_TTL_SECONDS` (default 86400, must be > 600; invalid value fails at import). Dashboard side: `BACKEND_ORIGIN` (`next.config.mjs` rewrites `/api/*` to it, default `http://127.0.0.1:8000`).
 
-No linter/formatter is configured, and the dashboard (Next.js 16, plain JS) has no lint or tests.
+Ruff (lint + format, line length 120) and non-strict mypy on `backend/app` are configured in `pyproject.toml`; CI (`.github/workflows/ci.yml`: Python 3.11 + 3.13, coverage, dashboard build) runs them. `.env.example` lists every env var (the app does not load it; `tests/test_env_example.py` keeps it complete). The dashboard (Next.js 16, plain JS) has no lint or tests.
 
 ## Architecture
 
@@ -60,7 +65,7 @@ Built: webhooks, relay, classifier, state machine, redaction, `dashboard_api.py`
 
 ## Tests
 
-Files: `test_resource_bounds`, `test_twilio_failures`, `test_status_callback`, `test_disconnect`, `test_classifier`, `test_state_machine`, `test_ws_relay`, `test_twilio_webhooks`, `test_dashboard_api`, `test_rose_mode`, `test_adversarial`, `test_observability`. The full suite is currently 166 passing (`test_disconnect` covers FR-015 auto-disconnect). Requirements (FR/NFR/US, traceability matrix) live in `docs/requirements/`.
+Files: `test_resource_bounds`, `test_twilio_failures`, `test_status_callback`, `test_disconnect`, `test_classifier`, `test_state_machine`, `test_ws_relay`, `test_twilio_webhooks`, `test_dashboard_api`, `test_rose_mode`, `test_adversarial`, `test_observability`, `test_env_example`. The full suite is currently 168 passing (`test_disconnect` covers FR-015 auto-disconnect). Requirements (FR/NFR/US, traceability matrix) live in `docs/requirements/`.
 
 The tests use `fakeredis.aioredis.FakeRedis`, `asyncio.run` inside sync tests (pytest-asyncio isn't used), and `fastapi.testclient.TestClient`. Relay tests monkeypatch `CallStateMachine.from_env`, `ws_relay.classify_turn`, and `ws_relay.stream_reply`, and sign requests with `RequestValidator(TOKEN).compute_signature`. Follow that pattern rather than hitting Anthropic, Twilio, or Redis.
 

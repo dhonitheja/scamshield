@@ -24,7 +24,8 @@ Status legend: **BUILT** = in the code today; **PLANNED** = specified by a requi
 | NFR-003 items 6-7 Twilio REST failure handling, alert loss | IMPLEMENTED in PLAN-004 (ADR-014); known gap: an Urgent SMS whose send failed is lost if the caller goes silent before another assessed turn |
 | NFR-004 items 4-8 shared Redis client, state TTL, history/prompt bounds, WATCH retry limit | IMPLEMENTED in PLAN-005 (ADR-016): lifespan-owned shared client, `CALL_STATE_TTL_SECONDS` (86400), `MAX_WATCH_RETRIES = 10` with `StateContention(RedisError)`, caps 1000 chars / 20 turns / 40 messages; known gaps in NFR-004 |
 | NFR-006 items 1-2 health endpoint, structured logs | IMPLEMENTED in PLAN-006 (ADR-017): `logging_setup.py` JSON logs with `call_ref`, `GET /healthz`, `GET /readyz` (1 s Redis PING); known gaps in NFR-006 (uvicorn logs not JSON, run with `--no-access-log`); item 3 metrics deferred, not covered by ADR-017 |
-| NFR-007 items 5-6 lint, types, CI, extra adversarial tests | PLANNED (ADR-018) |
+| NFR-007 item 5 lint, types, CI, `.env.example` | IMPLEMENTED in PLAN-007 (ADR-018): `pyproject.toml`, Ruff, mypy, `.github/workflows/ci.yml` (3.11 + 3.13), coverage gate 80 |
+| NFR-007 item 6 extra adversarial tests | PLANNED |
 
 ## 1. Component Diagram
 
@@ -180,7 +181,7 @@ STRIDE-lite per boundary. Only boundaries that exist in the code are listed. S/T
 | Redis | State, digests, SMS and hangup keys, event stream (`state_machine.py`, `dashboard_api.py`) | T, I, D, E | Treated as trusted infrastructure; credentials stored as SHA-256 digests only; stream and snapshots hold redacted or categorical data (ADR-006, ADR-011). One shared lifespan client, state TTL and a bounded WATCH loop are implemented (NFR-004 items 4, 5, 8, PLAN-005). No auth or TLS configured in code: ACCEPTED RISK for the demo. No TTL sweep: keys written before the deploy get a TTL on their next write. |
 | Environment / config | `PUBLIC_BASE_URL`, tokens, phone numbers, `ROSE_DURATION_SECONDS` (`config.py:5-16`, `state_machine.py:98`) | T, E | Origin validated as bare HTTPS (`config.py:9-11`); token TTL 1-300 (`state_machine.py:54`); `CALL_STATE_TTL_SECONDS` integer > 600, invalid value fails at import (PLAN-005); Rose capped at 600 s regardless of env (`:112`; ADR-008, US-011). Missing phone env on the SMS channel now returns 403 (ADR-014, PLAN-004); a missing `SENIOR_PHONE_NUMBER` on the dashboard transfer is still a 500 (still open after PLAN-005). |
 | Dashboard to backend proxy | Bearer token and `/api/*` traffic through the Next rewrite to `BACKEND_ORIGIN`, default `http://127.0.0.1:8000` (`dashboard/next.config.mjs:1-7`) | I, S | Safe on loopback. If the backend is not on loopback, the bearer token crosses the Next proxy in plaintext. Mitigation: require an https `BACKEND_ORIGIN` or co-locate on loopback. ACCEPTED RISK for local/hackathon deployments. |
-| Third-party dependencies | `anthropic`, `twilio`, `redis`, `fastapi`, `pydantic`, `uvicorn`, `python-multipart`, `httpx`, `next`, `react` (`requirements.txt`, `dashboard/package.json`; DI-004/DI-005) | T | Ranges declared (NFR-007 item 3); no CI or dependency scanning yet: PLANNED (NFR-007 item 5, ADR-018). |
+| Third-party dependencies | `anthropic`, `twilio`, `redis`, `fastapi`, `pydantic`, `uvicorn`, `python-multipart`, `httpx`, `next`, `react` (`requirements.txt`, `dashboard/package.json`; DI-004/DI-005) | T | Ranges declared (NFR-007 item 3); CI runs lint, types and tests (PLAN-007, ADR-018); no dependency scanning yet. |
 | Child processes / IPC | None in the application. `parallel_team.py` and `team_mcp.py` are development tooling outside the service. | n/a | Out of scope for the runtime threat model. |
 
 ### Highest-priority open threats
@@ -192,6 +193,6 @@ STRIDE-lite per boundary. Only boundaries that exist in the code are listed. S/T
 
 ## 7. Decision Notes
 
-ADR-001..ADR-011 record decisions already in the code (retroactive). ADR-012..ADR-018 are ACCEPTED (user sign-off 2026-12-11); ADR-012 (PLAN-001), ADR-013 (PLAN-003) and ADR-014 (PLAN-004) are implemented so far; ADR-015 is implemented (PLAN-002); ADR-016 is implemented (PLAN-005); ADR-017 is implemented (PLAN-006); ADR-018 is still planned.
+ADR-001..ADR-011 record decisions already in the code (retroactive). ADR-012..ADR-018 are ACCEPTED (user sign-off 2026-12-11); ADR-012 (PLAN-001), ADR-013 (PLAN-003) and ADR-014 (PLAN-004) are implemented so far; ADR-015 is implemented (PLAN-002); ADR-016 is implemented (PLAN-005); ADR-017 is implemented (PLAN-006); ADR-018 is implemented (PLAN-007).
 
 **ADR-012 (FR-015 disconnect) is decided as Option B, a relay-local timer, and is implemented in PLAN-001.** `DISCONNECT_DELAY_SECONDS` defaults to 45 (valid 5-300; invalid values raise). Rose can only be started from the dashboard and only in CONTAINMENT, so the delay is the caregiver's window. A reattach or Rose off arms a fresh delay. `close_message` has an `unless_rose` guard for the disconnect path only; Rose expiry always closes. `end_call` is shared by Rose expiry and the disconnect, awaits alert tasks (bounded by `ALERT_WAIT_SECONDS=5`) before `close_message`, and wraps `update_call` in try/except. The trade-off accepted with Option B is no dashboard countdown and a delay that resets on each reconnect.

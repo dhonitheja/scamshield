@@ -13,3 +13,5 @@ parallel_team.py
 team_mcp.py
 build_spec.py
 *.docx
+.env
+.coverage

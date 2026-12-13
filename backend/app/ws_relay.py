@@ -67,7 +67,7 @@ async def stream_reply(history: History, *, system=SCREENER_PROMPT) -> AsyncIter
             model=os.environ["ANTHROPIC_MODEL"],
             max_tokens=120,
             system=system,
-            messages=history[first_user:],
+            messages=history[first_user:],  # type: ignore[arg-type]  # role/content dicts are MessageParam at runtime
         ) as response:
             async for token in response.text_stream:
                 if token:
@@ -107,7 +107,7 @@ class Conversation:
         try:
             async with asyncio.timeout(RESPONSE_SECONDS):
                 stream = stream_reply(context, system=ROSE_PROMPT) if rose else stream_reply(context)
-                async with aclosing(stream) as tokens:
+                async with aclosing(stream) as tokens:  # type: ignore[type-var]  # stream_reply is an async generator
                     async for token in tokens:
                         await self.speak(ws, token, last=False)
         except WebSocketDisconnect:
@@ -116,7 +116,7 @@ class Conversation:
             # Close the current talk cycle even when the provider stalls mid-sentence.
             await self.speak(ws, " " + FALLBACK, last=True)
             return
-        await self.speak(ws, "" if self.playback["content"] else FALLBACK, last=True)
+        await self.speak(ws, "" if self.playback["content"] else FALLBACK, last=True)  # type: ignore[index]  # begin_speech() set playback; interrupt() clears it only after cancelling this task
 
     async def screened_answer(self, ws, context, assessment):
         # Barge-in interrupts playback without cancelling verification of the caller turn.
@@ -203,7 +203,7 @@ async def relay(ws: WebSocket) -> None:
     attached = ended = False
     relay_id = uuid4().hex
     caller_turns = {}
-    alerts = set()
+    alerts: set[asyncio.Task] = set()
     disconnect_deadline = None
     try:
         setup = await asyncio.wait_for(ws.receive_json(), SILENCE_SECONDS)

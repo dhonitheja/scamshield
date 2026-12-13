@@ -52,7 +52,7 @@ Logs are JSON lines (`backend/app/logging_setup.py`): `ts`, `level`, `logger`, `
 
 ## Run a demo
 
-Use Python 3.11+, Redis with Streams and GETDEL support, Node.js compatible with the dashboard's pinned Next.js version, and a Twilio number enabled for Voice, ConversationRelay and Messaging. Set these environment variables in the appropriate service.
+Use Python 3.11+, Redis with Streams and GETDEL support, Node.js compatible with the dashboard's pinned Next.js version, and a Twilio number enabled for Voice, ConversationRelay and Messaging. Set these environment variables in the appropriate service; `.env.example` lists all of them (the app does not load it).
 
 | Service | Variables |
 | --- | --- |
@@ -65,7 +65,7 @@ Use Python 3.11+, Redis with Streams and GETDEL support, Node.js compatible with
 From the repository root on Windows, use the project interpreter and start the backend with Redis running.
 
 ```powershell
-.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt   # requirements.txt is runtime only
 .venv\Scripts\python.exe -m pytest -q
 .venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
 ```

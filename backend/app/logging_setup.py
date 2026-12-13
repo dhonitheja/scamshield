@@ -41,6 +41,6 @@ def configure() -> None:
     if not any(getattr(h, "_scamshield_json", False) for h in root.handlers):
         handler = logging.StreamHandler()
         handler.setFormatter(JsonFormatter())
-        handler._scamshield_json = True
+        handler._scamshield_json = True  # type: ignore[attr-defined]  # marker attr keeps configure() idempotent
         root.addHandler(handler)
     logging.getLogger("backend.app").setLevel(logging.INFO)

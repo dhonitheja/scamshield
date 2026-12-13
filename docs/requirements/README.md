@@ -17,10 +17,10 @@ These requirements describe ScamShield 0.2.0 as built. They were taken from the 
 - FR-015: High-risk auto-disconnect. Implemented (PLAN-001).
 - FR-014: the `/twilio/status` callback reconciles call state. Implemented (PLAN-003).
 - NFR-003 items 6-7: Twilio REST failure handling and alert claim release. Implemented (PLAN-004, ADR-014); known gap: an Urgent SMS whose send failed is lost if the caller goes silent before another assessed turn.
-- NFR-004: shared Redis lifecycle, a TTL on call state, bounded history, prompt cap and bounded WATCH retries. Implemented (PLAN-005, ADR-016); US-019 is partial (AC-3 health/logs done in PLAN-006, AC-4 CI in run 7).
+- NFR-004: shared Redis lifecycle, a TTL on call state, bounded history, prompt cap and bounded WATCH retries. Implemented (PLAN-005, ADR-016); US-019 is implemented (AC-3 health/logs in PLAN-006, AC-4 CI in PLAN-007).
 - NFR-005: a latency target.
 - NFR-006: logging and a health endpoint. Items 1-2 implemented (PLAN-006, ADR-017); item 3 metrics deferred.
-- NFR-007: CI, lint, `pyproject.toml`, `.env.example`, and the remaining adversarial tests.
+- NFR-007: CI, lint, types, `pyproject.toml` and `.env.example` implemented (PLAN-007, ADR-018); the remaining adversarial tests are open.
 
 ## Scope decisions at Define sign-off (2026-12-11)
 

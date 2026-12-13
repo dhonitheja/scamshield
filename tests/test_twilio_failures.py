@@ -3,7 +3,6 @@ transfer is never retried, a failed alert send releases its claim, and logs carr
 
 import asyncio
 import logging
-import re
 from types import SimpleNamespace
 from unittest.mock import Mock
 

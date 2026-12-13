@@ -1,7 +1,6 @@
 """NFR-004 items 4-8 / US-019 AC-1, AC-2 (ADR-016, PLAN-005): one lifespan Redis client, bounded WATCH retries
 with a fail-safe StateContention mapping, and caps on caller turns, LLM history and prompt length."""
 
-import hashlib
 import json
 import re
 import time

@@ -32,7 +32,7 @@ Generated from requirement front matter. Regenerate after editing any FR/NFR/US.
 | [NFR-004](nonfunctional/NFR-004-resource-bounds.md) | Resource bounds: Redis lifecycle, state TTL, bounded history and input | quality | implemented | US-018, US-019 | tests/test_resource_bounds.py, tests/test_state_machine.py |
 | [NFR-005](nonfunctional/NFR-005-latency.md) | Latency: streamed, verified-before-speak replies | quality | planned | US-003, US-010 | tests/test_ws_relay.py |
 | [NFR-006](nonfunctional/NFR-006-observability.md) | Observability: structured logs and health endpoint | quality | partial | US-019 | tests/test_observability.py |
-| [NFR-007](nonfunctional/NFR-007-maintainability.md) | Maintainability: tests, current docs, lint and CI | quality | partial | US-019 | tests/test_adversarial.py, tests/test_classifier.py, tests/test_dashboard_api.py, tests/test_disconnect.py, tests/test_observability.py, tests/test_resource_bounds.py, tests/test_rose_mode.py, tests/test_state_machine.py, tests/test_status_callback.py, tests/test_twilio_failures.py, tests/test_twilio_webhooks.py, tests/test_ws_relay.py |
+| [NFR-007](nonfunctional/NFR-007-maintainability.md) | Maintainability: tests, current docs, lint and CI | quality | partial | US-019 | tests/test_adversarial.py, tests/test_classifier.py, tests/test_dashboard_api.py, tests/test_disconnect.py, tests/test_env_example.py, tests/test_observability.py, tests/test_resource_bounds.py, tests/test_rose_mode.py, tests/test_state_machine.py, tests/test_status_callback.py, tests/test_twilio_failures.py, tests/test_twilio_webhooks.py, tests/test_ws_relay.py |
 | [NFR-008](nonfunctional/NFR-008-portability.md) | Portability: runtime and dependency matrix | quality | partial | US-012, US-019 | tests/test_state_machine.py |
 
 ## User stories
@@ -57,7 +57,7 @@ Generated from requirement front matter. Regenerate after editing any FR/NFR/US.
 | [US-016](user-stories/US-016-reconnect-supersedes-old-session.md) | Reconnected relay supersedes the old session | operator/deployer | implemented | FR-006, FR-002 | none |
 | [US-017](user-stories/US-017-redact-sensitive-data-everywhere.md) | Sensitive data is redacted on every output path | senior living alone | partial | FR-008, FR-012 | NFR-002 |
 | [US-018](user-stories/US-018-reconcile-call-status-callback.md) | Reconcile call state from Twilio status callbacks | operator/deployer | implemented | FR-014 | NFR-004 |
-| [US-019](user-stories/US-019-operate-bounded-observable-service.md) | Operate a bounded, observable service | operator/deployer | partial | FR-006 | NFR-004, NFR-006, NFR-007, NFR-008 |
+| [US-019](user-stories/US-019-operate-bounded-observable-service.md) | Operate a bounded, observable service | operator/deployer | implemented | FR-006 | NFR-004, NFR-006, NFR-007, NFR-008 |
 | [US-020](user-stories/US-020-high-risk-caller-disconnected.md) | High-risk callers are disconnected automatically | family caregiver | implemented | FR-015 | NFR-001, NFR-003 |
 
 ## Link check

@@ -38,7 +38,7 @@ async def healthz():
 async def readyz():
     try:
         # A None client (no lifespan) raises AttributeError and lands in the same branch.
-        await asyncio.wait_for(state_machine.shared_redis.ping(), READY_TIMEOUT_SECONDS)
+        await asyncio.wait_for(state_machine.shared_redis.ping(), READY_TIMEOUT_SECONDS)  # type: ignore[union-attr, arg-type]  # None by design (above); redis stub Awaitable|bool
     except Exception:
         return JSONResponse({"status": "redis_unreachable"}, status_code=503)
     return {"status": "ready"}

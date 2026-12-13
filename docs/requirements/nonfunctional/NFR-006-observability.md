@@ -29,7 +29,7 @@ Items 1-2 are implemented (PLAN-006, ADR-017); item 3 (metrics) remains deferred
 3. The service SHOULD expose a defined metric set with alert thresholds. DEFERRED (ADR-017): no metrics sink chosen.
 
 ## Evidence
-`tests/test_observability.py` (12 tests; suite 166 passing). Code: `logging_setup.py` (`call_ref`, `JsonFormatter`, `configure`), `main.py` (`healthz`, `readyz`).
+`tests/test_observability.py` (12 tests). Code: `logging_setup.py` (`call_ref`, `JsonFormatter`, `configure`), `main.py` (`healthz`, `readyz`).
 
 ## Operating notes (accepted decisions)
 - D1: uvicorn access logs stay plaintext and include `/api/calls/{sid}` paths. Run with `--no-access-log` in production.

@@ -9,7 +9,7 @@ author: "adr-author-agent"
 supersedes: []
 superseded_by: ""
 satisfies_nfr: ["NFR-007", "NFR-008"]
-evidence: "partial"
+evidence: "implemented"
 ---
 
 # ADR-018: Tooling: pyproject, Ruff, mypy, CI, env example, split test deps
@@ -17,6 +17,8 @@ evidence: "partial"
 ## Status
 Accepted
 (new decision; accepted by the user at the Design sign-off, 2026-12-11)
+
+Implemented in PLAN-007. As built: Ruff rules `E4,E7,E9,F,B` (no isort/UP), line length 120, `build_spec.py`, `parallel_team.py`, `team_mcp.py`, `dashboard` and `*.md` excluded (Ruff 0.17 formats Markdown code fences); coverage gate `fail_under = 80` (measured 96.27%); mypy non-strict with `check_untyped_defs`; no real Redis in CI (fakeredis emulates 7.x); actions pinned to major tags (SHA pins if supply-chain hardening becomes a requirement); no pre-commit. `tests/test_env_example.py` keeps `.env.example` complete.
 
 ## Context
 NFR-007/NFR-008: there is no `pyproject.toml`, linter, type checker, CI or `.env.example`; tests share `requirements.txt`; the repo contains non-app tooling (`build_spec.py`, `parallel_team.py`, `team_mcp.py`).

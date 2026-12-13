@@ -7,11 +7,11 @@ focus_track: "quality"
 priority: "P1"
 status: "accepted"
 implementation_status: "partial"
-version: "1.1"
+version: "1.2"
 created: "2026-12-11"
 author: "requirement-author-agent"
 reviewer: "requirement-reviewer-agent"
-source_files: ["requirements.txt", "dashboard/package.json", "backend/app/twilio_webhooks.py", "backend/app/ws_relay.py"]
+source_files: ["requirements.txt", "dashboard/package.json", "backend/app/twilio_webhooks.py", "backend/app/ws_relay.py", ".github/workflows/ci.yml"]
 test_files: ["tests/test_state_machine.py"]
 verification_method: "ci-matrix"
 ---
@@ -24,5 +24,4 @@ verification_method: "ci-matrix"
 3. Backend dependencies SHALL stay within `requirements.txt` ranges (fastapi>=0.115, anthropic>=0.87, twilio>=9, uvicorn>=0.30).
 4. The dashboard SHALL build on Next 16.5.1 and React 19.3.1 (`dashboard/package.json`).
 
-## Requirement (planned)
-5. A CI matrix SHOULD verify items 1-4. None exists; versions and matrix breadth: target TBD (open decision, depends on NFR-007).
+5. A CI matrix SHOULD verify items 1-4. Implemented (PLAN-007, ADR-018): `.github/workflows/ci.yml` runs Python 3.11 and 3.13 (ruff, mypy, pytest with coverage) and a dashboard job (Node 22, `npm ci && npm run build`). Redis >= 6.2 is covered through fakeredis (emulates 7.x), not a real service. Python 3.11 is verified only by the first CI run (local venv is 3.13); `implementation_status` stays partial until that run is green.
