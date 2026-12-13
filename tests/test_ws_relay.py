@@ -321,3 +321,25 @@ def test_stuck_transfer_ends_session_after_grace(client, monkeypatch):
         prompt(ws, "second")
         with pytest.raises(WebSocketDisconnect):
             ws.receive_json()
+
+
+# FR-002 / NFR-001 (fail closed): malformed ConversationRelay frames close the socket with 1008 (policy
+# violation); nothing is spoken.
+@pytest.mark.parametrize(
+    "frame",
+    [
+        ["not", "an", "object"],
+        {"type": "interrupt", "utteranceUntilInterrupt": 5},
+        {"type": "prompt", "voicePrompt": None, "last": True},
+    ],
+    ids=["non-object", "bad-interrupt", "bad-prompt"],
+)
+def test_malformed_frame_closes_1008(client, monkeypatch, frame):
+    machine = CallStateMachine(FakeRedis())
+    monkeypatch.setattr(CallStateMachine, "from_env", lambda: machine)
+    with connect(client) as ws:
+        setup(ws)
+        ws.send_json(frame)
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_json()
+        assert closed.value.code == 1008

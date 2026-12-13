@@ -93,3 +93,26 @@ def test_deadline_ends_call_during_generation(monkeypatch):
                 ws.receive_json()
         finish.assert_called_once_with("A", status="completed")
         assert client.portal.call(machine.snapshot, "A").state == "MESSAGE_CLOSED"
+
+
+# FR-011.6 / IDEA §4 (10 min hard max): once the cumulative 600 s Rose budget is spent, re-enabling is refused,
+# and invalid durations are rejected before any state change.
+def test_rose_budget_exhausted_and_invalid_duration_refused(monkeypatch):
+    now = [1000]
+    monkeypatch.setattr(state_machine, "time", SimpleNamespace(time=lambda: now[0]))
+
+    async def scenario():
+        machine = CallStateMachine(FakeRedis())
+        await containment(machine)
+        for bad in (0, -5, 1.5, "60"):
+            with pytest.raises(ValueError, match="Invalid Rose duration"):
+                await machine.set_rose("A", enabled=True, duration_seconds=bad)
+        assert (await machine.set_rose("A", enabled=True, duration_seconds=300)).rose_deadline == 1300
+        now[0] = 1290
+        assert not (await machine.set_rose("A", enabled=False)).rose_active
+        now[0] = 1600  # 600 s after the first start: budget spent
+        with pytest.raises(ValueError, match="Rose time limit reached"):
+            await machine.set_rose("A", enabled=True)
+        assert not (await machine.snapshot("A")).rose_active
+
+    asyncio.run(scenario())

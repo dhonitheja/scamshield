@@ -22,6 +22,18 @@ jobs:
       - run: ruff format --check .
       - run: mypy
       - run: python -m pytest -q --cov --cov-report=term-missing
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install pip-audit
+      # Audits the exact pinned versions (constraints.txt is fully pinned, so dependencies are not re-resolved).
+      - run: pip-audit -r constraints.txt --no-deps --disable-pip
+      - run: npm audit --omit=dev --audit-level=high
+        working-directory: dashboard
   dashboard:
     runs-on: ubuntu-latest
     defaults:
