@@ -9,14 +9,14 @@ author: "adr-author-agent"
 supersedes: []
 superseded_by: ""
 satisfies_nfr: ["NFR-006", "NFR-002"]
-evidence: "partial"
+evidence: "implemented"
 ---
 
 # ADR-017: Structured JSON logs and health endpoints
 
 ## Status
 Accepted
-(new decision; accepted by the user at the Design sign-off, 2026-12-11)
+(new decision; accepted by the user at the Design sign-off, 2026-12-11). Implemented in PLAN-006 (`logging_setup.py`, `main.py` `healthz`/`readyz`). As built: fields are `event` plus key=value pairs parsed from the log message, then `ts`, `level`, `logger`; uvicorn access logs stay plaintext (run with `--no-access-log`). Known gaps are listed in NFR-006.
 
 ## Context
 NFR-006: the service has no structured logging or health endpoints, and errors are swallowed (for example `deliver_alert`). Logs must not become a new privacy leak (NFR-002).

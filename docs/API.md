@@ -22,6 +22,15 @@ For a service configured at `https://screen.example.org`, the inbound voice resp
 </Response>
 ```
 
+## Health
+
+Unauthenticated, unsigned, and outside `/twilio` and `/api`. They expose no call data.
+
+| Route | Success |
+| --- | --- |
+| `GET /healthz` | 200 `{"status":"ok"}` (liveness). |
+| `GET /readyz` | 200 `{"status":"ready"}` when Redis answers PING within 1 s; 503 `{"status":"redis_unreachable"}` otherwise, including when no Redis client exists. |
+
 ## WebSocket protocol
 
 Twilio connects to `/ws/relay` with its signature in the HTTP upgrade. The server checks it before accepting the socket. Each subsequent text frame contains one JSON object. [Twilio message reference](https://www.twilio.com/docs/voice/conversationrelay/websocket-messages)

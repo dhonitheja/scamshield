@@ -12,6 +12,7 @@ from twilio.rest import Client
 
 from .config import relay_url
 from .events import publish_call
+from .logging_setup import call_ref
 from .security import redact, require_twilio_form
 from .state_machine import CallStateMachine, StateContention
 
@@ -44,6 +45,7 @@ async def status(request: Request) -> Response:
         try:
             closed = await machine.close_message(sid, external=True)
             if closed is not None:
+                log.info("event=call_closed call_ref=%s reason=status_callback", call_ref(sid))
                 await publish_call(machine, sid, closed)
         except (KeyError, ValueError):
             pass  # Unknown or missing SID: a callback never creates state.
@@ -146,6 +148,7 @@ async def transfer_call(machine, sid, token):
 async def hangup_call(machine, sid):
     try:
         await machine.close_message(sid)
+        log.info("event=call_closed call_ref=%s reason=hangup", call_ref(sid))
     except StateContention:
         pass  # fail-safe: still end the call; /twilio/status (ADR-013) or the state TTL closes the state
     await twilio_call(update_call, sid, status="completed", attempts=2)

@@ -42,7 +42,7 @@ Signature rebuild using only the configured origin (ADR-010). The WS check enume
 ## Planned changes
 - ADR-015 / NFR-002.6: no change to `redact` itself. The new caller is `ws_relay.py` `relay` (CS-005; implemented in PLAN-002). The classifier prompt (CS-003) now notes that `[redacted]` marks masked values.
 - NFR-002.7 (open): extra PII classes (names, addresses) would extend `_SENSITIVE_NUMBER`; keep it idempotent.
-- ADR-017 / NFR-006: signature rejections (`403`, WS `1008`) are logged as structured events `event=signature_rejected` with no URL query, body or header values. Add the logging in `require_twilio_form` and in the WS reject branch of CS-005.
+- ADR-017 / NFR-006 (implemented, PLAN-006): signature rejections (`403`, WS `1008`) are logged as `event=signature_rejected channel=form` in `require_twilio_form` and `channel=ws` in the CS-005 reject branch, with no URL query, body or header values.
 - Urgent SMS redaction gap (CLAUDE.md "Still open"): the SMS quote is redacted in CS-006, so no change here, but a test is missing.
 
 ## Traceability

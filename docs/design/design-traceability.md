@@ -40,7 +40,7 @@ Source: CS/DI frontmatter (`satisfies_fr`, `satisfies_nfr`, `constrained_by_adrs
 | NFR-003 resilience | CS-003, CS-004, CS-005, CS-006 | DI-001, DI-002 | ADR-002, 003, 004, 007, 008, 012, 013, 014 |
 | NFR-004 resource bounds (implemented, PLAN-005) | CS-004, CS-005, CS-006, CS-007, CS-008 | DI-003, DI-005 | ADR-009, 016 |
 | NFR-005 latency | CS-005 | DI-002 | ADR-003 |
-| NFR-006 observability | CS-005, CS-006, CS-008 | - | ADR-017 |
+| NFR-006 observability (items 1-2 implemented, PLAN-006) | CS-002, CS-005, CS-006, CS-008 | - | ADR-017 |
 | NFR-007 maintainability | CS-008 | - | ADR-018 |
 | NFR-008 portability | CS-008, CS-009 | DI-001..005 | ADR-009, ADR-018 |
 
@@ -105,6 +105,6 @@ Source: CS/DI frontmatter (`satisfies_fr`, `satisfies_nfr`, `constrained_by_adrs
   - ADR-012(A) and ADR-016 change `_update`/`CallSnapshot` (new fields need defaults). ADR-014 added NO CallSnapshot fields (release_alert reuses the *_alert_claimed flags; implemented in PLAN-004, ahead of ADR-012(A)/ADR-016). ADR-016 (PLAN-005) added no CallSnapshot field (`ex=` on the SET, bounded loop).
   - NFR-006 item 3 (metrics) is deferred in ADR-017 (no metrics sink chosen).
   - ADR-013 moved `publish_call`/`STREAM` to `events.py` with re-exports (done, PLAN-003).
-  - ADR-012..018 are accepted (2026-12-11); ADR-012, ADR-013, ADR-014, ADR-015 and ADR-016 are implemented so far (PLAN-001, PLAN-003, PLAN-004, PLAN-002, PLAN-005). ADR-017 and 018 are still planned.
+  - ADR-012..018 are accepted (2026-12-11); ADR-012, ADR-013, ADR-014, ADR-015, ADR-016 and ADR-017 are implemented so far (PLAN-001, PLAN-003, PLAN-004, PLAN-002, PLAN-005, PLAN-006). ADR-018 is still planned.
   - Former bug (ws_relay finally: close_message before gather(alerts)) is fixed in PLAN-001 (alerts awaited, bounded by ALERT_WAIT_SECONDS=5).
 - ADR status: 18 accepted, 0 proposed, 0 superseded or deprecated.

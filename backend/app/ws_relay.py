@@ -15,12 +15,14 @@ from redis.exceptions import RedisError
 
 from .classifier import classify_turn, verify
 from .events import publish_call
+from .logging_setup import call_ref
 from .personas import GREETING, ROSE_PROMPT, SCREENER_PROMPT
 from .twilio_webhooks import notify_risk, twilio_call, update_call
 from .security import redact, valid_ws_signature
 from .state_machine import CallState, CallStateMachine
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 SILENCE_SECONDS = 15
 RESPONSE_SECONDS = 12
 CONTROL_POLL_SECONDS = 0.25
@@ -135,7 +137,7 @@ async def deliver_alert(machine, sid, snapshot, signals):
     try:
         await notify_risk(machine, sid, snapshot, signals)
     except Exception as exc:
-        logging.getLogger(__name__).error("event=alert_failed error_class=%s", type(exc).__name__)
+        log.error("event=alert_failed error_class=%s", type(exc).__name__)
 
 
 async def assess(machine, sid, turn_id, turns, alerts):
@@ -150,7 +152,8 @@ async def assess(machine, sid, turn_id, turns, alerts):
                 alerts.add(alert)
                 alert.add_done_callback(alerts.discard)
             return snapshot
-    except Exception:
+    except Exception as exc:
+        log.warning("event=assessment_failed call_ref=%s error_class=%s", call_ref(sid), type(exc).__name__)
         # Leave the turn unassessed, so even a previously issued token cannot be used.
         return None
 
@@ -169,6 +172,7 @@ async def end_call(ws, machine, sid, relay_id, alerts, reply, *, reason) -> bool
     closed = await machine.close_message(sid, relay_id=relay_id, unless_rose=(reason == "disconnect"))
     if closed.state != CallState.MESSAGE_CLOSED or closed.relay_id != relay_id:
         return False
+    log.info("event=call_closed call_ref=%s reason=%s", call_ref(sid), reason)
     try:
         # A reply that already died (e.g. WebSocketDisconnect) must not skip update_call.
         with suppress(Exception):
@@ -179,7 +183,7 @@ async def end_call(ws, machine, sid, relay_id, alerts, reply, *, reason) -> bool
             await twilio_call(update_call, sid, status="completed", attempts=2)
         except Exception as exc:
             # Twilio errors can echo phone numbers: log the class only, never the message or SID.
-            logging.getLogger(__name__).error(
+            log.error(
                 "event=end_call_failed reason=%s error_class=%s", reason, type(exc).__name__)
     finally:
         with suppress(RuntimeError):
@@ -190,13 +194,14 @@ async def end_call(ws, machine, sid, relay_id, alerts, reply, *, reason) -> bool
 @router.websocket("/ws/relay")
 async def relay(ws: WebSocket) -> None:
     if not valid_ws_signature(ws):
+        log.warning("event=signature_rejected channel=ws")
         await ws.close(code=1008)
         return
     await ws.accept()
     session = Conversation()
     reader = reply = None
     machine = assessment = None
-    attached = False
+    attached = ended = False
     relay_id = uuid4().hex
     caller_turns = {}
     alerts = set()
@@ -210,6 +215,7 @@ async def relay(ws: WebSocket) -> None:
         machine = CallStateMachine.from_env()
         snapshot = await machine.attach(sid, relay_id)
         attached = True
+        log.info("event=call_attached call_ref=%s", call_ref(sid))
         session.begin_speech()
         await session.speak(ws, GREETING, last=True)
         await publish_call(machine, sid, snapshot, transcript={"role": "assistant", "text": GREETING})
@@ -222,10 +228,12 @@ async def relay(ws: WebSocket) -> None:
                 prior_rose = snapshot.rose_active
                 snapshot = await machine.snapshot(sid)
                 if snapshot.relay_id != relay_id or snapshot.state == CallState.MESSAGE_CLOSED:
+                    ended = True  # closed elsewhere (hangup_call logs it) or superseded
                     await ws.close()
                     return
                 if snapshot.rose_active and time.time() >= snapshot.rose_deadline:
                     if await end_call(ws, machine, sid, relay_id, alerts, reply, reason="rose_expired"):
+                        ended = True  # end_call logged call_closed
                         return
                 if prior_rose and not snapshot.rose_active:
                     await cancel(reply)
@@ -238,6 +246,7 @@ async def relay(ws: WebSocket) -> None:
                 control_at = loop.time() + CONTROL_POLL_SECONDS
             if disconnect_deadline is not None and loop.time() >= disconnect_deadline:
                 if await end_call(ws, machine, sid, relay_id, alerts, reply, reason="disconnect"):
+                    ended = True  # end_call logged call_closed
                     return
                 disconnect_deadline = None  # Rose won the race or relay superseded; next poll decides
             if reader is None:
@@ -335,6 +344,8 @@ async def relay(ws: WebSocket) -> None:
                     if attached:
                         closed = await machine.close_message(sid, relay_id=relay_id)
                         if closed.relay_id == relay_id:
+                            if not ended:
+                                log.info("event=call_closed call_ref=%s reason=relay_exit", call_ref(sid))
                             await publish_call(machine, sid, closed)
             finally:
                 await machine.aclose()

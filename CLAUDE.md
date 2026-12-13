@@ -13,7 +13,7 @@ python -m pip install -r requirements.txt
 python -m pytest -q                                   # full suite (no network, no real Redis)
 python -m pytest tests/test_state_machine.py -q       # one file
 python -m pytest tests/test_ws_relay.py -k interrupt  # one test by name
-python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --no-access-log   # access logs are plaintext and include /api/calls/{sid}
 cd dashboard; npm install; npm run dev    # also: npm run build / npm start (port 3000)
 ```
 
@@ -42,6 +42,7 @@ Call flow: Twilio `POST /twilio/voice` → TwiML `<Connect><ConversationRelay ur
 - Twilio REST failures (NFR-003, ADR-014): every REST call goes through `twilio_webhooks.twilio_call(fn, ..., attempts=)` (`to_thread`, `TwilioHttpClient(timeout=4)`, 0.5 s backoff, raises `TwilioCallError` without chaining; logs error class + `http_status` only). Hangup and relay `end_call` get 2 attempts after state is closed; transfer gets 1 (credential stays consumed → dashboard 502, `/twilio/sms` empty TwiML). A failed alert send calls `release_alert` so a later turn can retry. Unconfigured SMS channel → 403.
 - Resource bounds (NFR-004, ADR-016): `main.py` lifespan creates one shared Redis client (`state_machine.shared_redis`); `from_env()` returns a machine with `owns_client=False`, so call sites use `machine.aclose()`, which never closes the shared pool (`from_url` clients close every pooled connection on `aclose`). Every state write sets `ex=CALL_STATE_TTL_SECONDS`. `_update` makes at most 10 jittered WATCH attempts, then raises `StateContention` (a `RedisError`): dashboard 503 + `Retry-After`, `/sms` empty TwiML, hangup still sent, relay 1011, assessment FALLBACK. `ws_relay` caps: prompt pre-sliced to 2000 chars (the token cut at the slice is dropped), redacted, then cut to 1000 chars (`clean_prompt`), 20 caller turns (oldest dropped, evidence kept in state), 40 history messages (trimmed only above the cap).
 - `/twilio/status` (FR-014): on an exact terminal `CallStatus` it calls `close_message(sid, external=True)`, which closes the state, detaches `relay_id` (the live relay exits on its next poll) and returns `None` if already closed, so exactly one closing event is published. Unknown SIDs create no state. `publish_call`/`STREAM` live in `events.py` (a leaf module; `dashboard_api` re-exports them) to avoid an import cycle.
+- Observability (NFR-006, ADR-017): `logging_setup.py` `configure()` runs at import of `main` and installs a JSON root handler (`backend.app` at INFO, root level untouched); `twilio.http_client` stays pinned to WARNING at import of `twilio_webhooks` (PLAN-004), not by `configure()`. `JsonFormatter` parses `event=... key=value` messages (values without spaces) into fields, redacts values (except an 8-hex `call_ref`) and free text (500-char cap), logs exceptions as `error_class` only, and identifies calls by `call_ref(sid)` (sha256[:8]). Events: `signature_rejected` (`channel=form|ws`), `call_attached`, `call_closed` (`reason=disconnect|rose_expired|relay_exit|hangup|status_callback`), `assessment_failed`. uvicorn logs are not JSON. `main.py` also serves unauthenticated `GET /healthz` (`{"status":"ok"}`) and `GET /readyz` (Redis PING, 1 s bound; 200 `ready` or 503 `redis_unreachable`).
 - `dashboard_api.py`: router-level `require_dashboard` (bearer `DASHBOARD_TOKEN`). `publish_call` redacts, then `XADD`s to Redis stream `scamshield:dashboard:events` (capped 2000). The SSE endpoint resumes via `Last-Event-ID` and sends a 15 s heartbeat. It also has transfer/hangup/rose control POSTs under `/api/calls/{sid}/`.
 - `dashboard/`: `app/page.js` reads SSE with `fetch` streaming and an `Authorization: Bearer` header, because `EventSource` can't send headers.
 
@@ -59,7 +60,7 @@ Built: webhooks, relay, classifier, state machine, redaction, `dashboard_api.py`
 
 ## Tests
 
-Files: `test_resource_bounds`, `test_twilio_failures`, `test_status_callback`, `test_disconnect`, `test_classifier`, `test_state_machine`, `test_ws_relay`, `test_twilio_webhooks`, `test_dashboard_api`, `test_rose_mode`, `test_adversarial`. The full suite is currently 154 passing (`test_disconnect` covers FR-015 auto-disconnect). Requirements (FR/NFR/US, traceability matrix) live in `docs/requirements/`.
+Files: `test_resource_bounds`, `test_twilio_failures`, `test_status_callback`, `test_disconnect`, `test_classifier`, `test_state_machine`, `test_ws_relay`, `test_twilio_webhooks`, `test_dashboard_api`, `test_rose_mode`, `test_adversarial`, `test_observability`. The full suite is currently 166 passing (`test_disconnect` covers FR-015 auto-disconnect). Requirements (FR/NFR/US, traceability matrix) live in `docs/requirements/`.
 
 The tests use `fakeredis.aioredis.FakeRedis`, `asyncio.run` inside sync tests (pytest-asyncio isn't used), and `fastapi.testclient.TestClient`. Relay tests monkeypatch `CallStateMachine.from_env`, `ws_relay.classify_turn`, and `ws_relay.stream_reply`, and sign requests with `RequestValidator(TOKEN).compute_signature`. Follow that pattern rather than hitting Anthropic, Twilio, or Redis.
 

@@ -1,4 +1,5 @@
 import hmac
+import logging
 import os
 import re
 from urllib.parse import urlsplit, urlunsplit
@@ -16,6 +17,7 @@ _SENSITIVE_NUMBER = re.compile(
     r"|(?<!\d)\d(?:[ .-]?\d){3,}(?!\d)"
 )
 _EMAIL = re.compile(r"[\w.+%-]+@[\w.-]+\.[\w-]+")
+log = logging.getLogger(__name__)
 
 
 def redact(text: str) -> str:
@@ -46,6 +48,7 @@ async def require_twilio_form(request: Request) -> None:
     url = public_origin() + path + ("?" + query if query else "")
     fields = await request.form()
     if not _valid(url, fields, request.headers.get("x-twilio-signature", "")):
+        log.warning("event=signature_rejected channel=form")
         raise HTTPException(403, "Invalid Twilio signature")
 
 

@@ -45,7 +45,7 @@ Substring grounding of quotes; additive capped scoring. The prompt (`:70-78`) te
 ## Planned changes
 - ADR-015 (NFR-002.6, decided at Define): the classifier keeps receiving the `caller_turns` dict it is given; CS-005 stores redacted text at `ws_relay.py `relay` (`clean_prompt`)`, so no signature change. Implemented in PLAN-002: the system prompt (`classifier.py:77`) states that `[redacted]` marks masked values, and `POLICY_VERSION` was bumped to `scamshield-v2` (ADR-015, accepted). The bump invalidates in-flight v1 results on a rolling deploy, because `verify` rejects mismatches; they fall back to FALLBACK.
 - NFR-003.4 unchanged: 8 s, no retries.
-- NFR-006: failures stay as exceptions; CS-005 `assess` logs `event=classifier_failed` with `error_class` only.
+- NFR-006: failures stay as exceptions; CS-005 `assess` logs `event=assessment_failed` with `call_ref` and `error_class` only (implemented, PLAN-006).
 
 ## Traceability
 | Requirement | Evidence |
