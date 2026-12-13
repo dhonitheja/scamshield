@@ -1,6 +1,6 @@
 """Authenticated caregiver controls and a replayable stream of redacted call events."""
+
 import hashlib
-import json
 import re
 import secrets
 from contextlib import contextmanager
@@ -11,11 +11,11 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StrictBool
 
 from . import twilio_webhooks
-from .security import redact, require_dashboard
-from .state_machine import CallState, CallStateMachine
+from .events import STREAM, publish_call  # re-exported: tests and older callers use dashboard_api.*
+from .security import require_dashboard
+from .state_machine import CallState, CallStateMachine, StateContention
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_dashboard)])
-STREAM = "scamshield:dashboard:events"
 
 
 async def get_machine():
@@ -23,23 +23,7 @@ async def get_machine():
     try:
         yield machine
     finally:
-        await machine.redis.aclose()
-
-
-async def publish_call(machine, sid, snapshot, *, transcript=None, evidence=None):
-    payload = {
-        "callSid": sid, "state": snapshot.state, "turn_id": snapshot.turn_id,
-        "current_risk": snapshot.current_risk, "peak_risk": snapshot.peak_risk,
-        "rose_active": getattr(snapshot, "rose_active", False),
-    }
-    if transcript is not None:
-        payload["transcript"] = {"role": transcript["role"], "text": redact(transcript["text"])}
-    if evidence is not None:
-        payload["evidence"] = [
-            {"category": s.category.value, "turn_id": s.turn_id, "quote": redact(s.quote)}
-            for s in evidence
-        ]
-    await machine.redis.xadd(STREAM, {"event": json.dumps(payload)}, maxlen=2000)
+        await machine.aclose()
 
 
 async def stream_events(redis, cursor):
@@ -60,9 +44,11 @@ async def stream_events(redis, cursor):
 async def events(last_event_id: str = Header("0-0"), machine=Depends(get_machine)):
     if not re.fullmatch(r"[0-9]{1,19}-[0-9]{1,19}", last_event_id):
         raise HTTPException(400, "Invalid event cursor")
-    return StreamingResponse(stream_events(machine.redis, last_event_id),
-                             media_type="text/event-stream",
-                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+    return StreamingResponse(
+        stream_events(machine.redis, last_event_id),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 class TokenRequest(BaseModel):
@@ -81,10 +67,14 @@ class RoseRequest(BaseModel):
 def call_errors():
     try:
         yield
+    except StateContention:
+        raise HTTPException(503, "Call state busy, retry", headers={"Retry-After": "1"}) from None
     except KeyError:
         raise HTTPException(404, "Unknown call") from None
     except ValueError:
         raise HTTPException(409, "Action unavailable or credential expired") from None
+    except twilio_webhooks.TwilioCallError:
+        raise HTTPException(502, "Twilio call update failed") from None
 
 
 def hangup_key(sid, token):
@@ -97,6 +87,7 @@ async def issue_token(sid: str, body: TokenRequest, response: Response, machine=
     with call_errors():
         if body.action == "transfer":
             token = await machine.issue_approval(sid)
+            await publish_call(machine, sid, await machine.snapshot(sid))
         else:
             snapshot = await machine.snapshot(sid)
             if snapshot.state == CallState.MESSAGE_CLOSED:
@@ -129,4 +120,3 @@ async def rose(sid: str, body: RoseRequest, machine=Depends(get_machine)):
         snapshot = await machine.set_rose(sid, enabled=body.enabled)
         await publish_call(machine, sid, snapshot)
     return Response(status_code=204)
-

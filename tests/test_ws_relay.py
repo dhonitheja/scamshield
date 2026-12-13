@@ -153,12 +153,10 @@ def test_relay_verifies_only_final_caller_turns_and_enforces_bands(client, monke
 
     async def classify(turn_id, turns):
         calls.append(turns)
-        signals = [Signal(category=kind, turn_id=1, quote="pay now")
-                   for kind in (Category.PAYMENT, Category.URGENCY)]
+        signals = [Signal(category=kind, turn_id=1, quote="pay now") for kind in (Category.PAYMENT, Category.URGENCY)]
         if turn_id == 2:
             signals.append(Signal(category=Category.CREDENTIALS, turn_id=2, quote="PIN"))
-        return Classification(turn_id=turn_id, policy_version=POLICY_VERSION, signals=signals,
-                              uncertainty_note="")
+        return Classification(turn_id=turn_id, policy_version=POLICY_VERSION, signals=signals, uncertainty_note="")
 
     monkeypatch.setattr(ws_relay, "classify_turn", classify)
     with connect(client) as ws:
@@ -193,8 +191,10 @@ def test_failed_classifier_blocks_existing_approval_and_disconnect_closes_call(c
         token = client.portal.call(machine.issue_approval, "CA123")
         prompt(ws, "transfer me")
         assert ws.receive_json()["token"] == ws_relay.FALLBACK
+
         async def redeem():
             return await machine.approve_transfer("CA123", token, authenticated=True)
+
         assert not client.portal.call(redeem)
         ws.send_json({"type": "error"})
         with pytest.raises(WebSocketDisconnect):
@@ -205,6 +205,24 @@ def test_failed_classifier_blocks_existing_approval_and_disconnect_closes_call(c
 @pytest.mark.parametrize("number", ["0123", "12345678", "111-22-3333", "4012 0000 0000 0000", "123456789"])
 def test_screening_context_redacts_sensitive_numbers(number):
     assert redact(f"The number is {number}.") == "The number is [redacted]."
+
+
+# US-017 AC-1 / ADR-011: publish_call and notify_risk re-redact already-masked text safely.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "code 048279",
+        "4111 1111 1111 1111",
+        "(202) 555-0101",
+        "+1 (202) 555-0101",
+        "a.b+c@ex.test",
+        "123-(555) 123-4567",
+        "plain text",
+        "[redacted] 12 [redacted]",
+    ],
+)
+def test_redact_is_idempotent(text):
+    assert redact(redact(text)) == redact(text)
 
 
 def test_replaced_relay_cannot_update_or_close_active_call():
@@ -220,3 +238,86 @@ def test_replaced_relay_cannot_update_or_close_active_call():
         assert (await machine.close_message("sid", relay_id="second")).state == "MESSAGE_CLOSED"
 
     asyncio.run(scenario())
+
+
+# Transfer in flight: a caller turn while the call is APPROVED_TRANSFER is ignored, not a protocol error, so the
+# relay keeps the socket open until Twilio swaps in the <Dial> TwiML (closing first would drop the call).
+def test_caller_turn_during_transfer_keeps_session_open(client, monkeypatch):
+    machine = CallStateMachine(FakeRedis())
+    monkeypatch.setattr(CallStateMachine, "from_env", lambda: machine)
+
+    async def stream(history):
+        yield "Thank you"
+
+    monkeypatch.setattr(ws_relay, "stream_reply", stream)
+    with connect(client) as ws:
+        setup(ws)
+        prompt(ws, "hello")
+        assert ws.receive_json()["token"] == "Thank you"
+        assert ws.receive_json()["last"]
+
+        async def approve():
+            token = await machine.issue_approval("CA123")
+            return await machine.approve_transfer("CA123", token, authenticated=True)
+
+        assert client.portal.call(approve)
+        prompt(ws, "are you still there")
+        client.portal.call(machine.cancel_transfer, "CA123")  # transfer failed: screening resumes
+        prompt(ws, "hello again")
+        assert ws.receive_json()["token"] == "Thank you"
+    assert client.portal.call(machine.snapshot, "CA123").state == "MESSAGE_CLOSED"
+
+
+# Review B-1: a caller turn during a transfer while the screener reply is still streaming must not drop the call
+# (the cancelled reply task used to be awaited again on the next loop pass).
+def test_caller_turn_during_transfer_with_reply_in_flight(client, monkeypatch):
+    machine = CallStateMachine(FakeRedis())
+    monkeypatch.setattr(CallStateMachine, "from_env", lambda: machine)
+    replies = []
+
+    async def stream(history):
+        replies.append(1)
+        yield "Thank you"
+        if len(replies) == 1:
+            await asyncio.sleep(30)  # first reply still streaming when the caller speaks
+
+    monkeypatch.setattr(ws_relay, "stream_reply", stream)
+    with connect(client) as ws:
+        setup(ws)
+        prompt(ws, "hello")
+        assert ws.receive_json()["token"] == "Thank you"
+
+        async def approve():
+            token = await machine.issue_approval("CA123")
+            return await machine.approve_transfer("CA123", token, authenticated=True)
+
+        assert client.portal.call(approve)
+        prompt(ws, "are you still there")  # no interrupt frame first
+        client.portal.call(machine.cancel_transfer, "CA123")
+        prompt(ws, "hello again")
+        assert ws.receive_json()["token"] == "Thank you"
+
+
+# A transfer that never completes (state stuck in APPROVED_TRANSFER) still ends the session after the grace period.
+def test_stuck_transfer_ends_session_after_grace(client, monkeypatch):
+    machine = CallStateMachine(FakeRedis())
+    monkeypatch.setattr(CallStateMachine, "from_env", lambda: machine)
+    monkeypatch.setattr(ws_relay, "TRANSFER_GRACE_SECONDS", 0)
+
+    async def stream(history):
+        yield "Thank you"
+
+    monkeypatch.setattr(ws_relay, "stream_reply", stream)
+    with connect(client) as ws:
+        setup(ws)
+
+        async def approve():
+            await machine.apply_risk("CA123", await machine.begin_turn("CA123"), 10)
+            token = await machine.issue_approval("CA123")
+            return await machine.approve_transfer("CA123", token, authenticated=True)
+
+        assert client.portal.call(approve)
+        prompt(ws, "first")
+        prompt(ws, "second")
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_json()

@@ -1,8 +1,44 @@
+import asyncio
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 
-from . import dashboard_api, twilio_webhooks, ws_relay
+from . import dashboard_api, logging_setup, state_machine, twilio_webhooks, ws_relay
 
-app = FastAPI(title="ScamShield")
+READY_TIMEOUT_SECONDS = 1.0  # ADR-017 fixes the readiness PING bound at 1 s
+
+logging_setup.configure()
+
+
+@asynccontextmanager
+async def lifespan(app):
+    client = state_machine.connect()  # inside the running loop, never at import
+    state_machine.shared_redis = client
+    try:
+        yield
+    finally:
+        if state_machine.shared_redis is client:
+            state_machine.shared_redis = None
+        await client.aclose()
+
+
+app = FastAPI(title="ScamShield", lifespan=lifespan)
 app.include_router(twilio_webhooks.router)
 app.include_router(ws_relay.router)
 app.include_router(dashboard_api.router)
+
+
+@app.get("/healthz")
+async def healthz():
+    return {"status": "ok"}
+
+
+@app.get("/readyz")
+async def readyz():
+    try:
+        # A None client (no lifespan) raises AttributeError and lands in the same branch.
+        await asyncio.wait_for(state_machine.shared_redis.ping(), READY_TIMEOUT_SECONDS)  # type: ignore[union-attr, arg-type]  # None by design (above); redis stub Awaitable|bool
+    except Exception:
+        return JSONResponse({"status": "redis_unreachable"}, status_code=503)
+    return {"status": "ready"}

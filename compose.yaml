@@ -1,0 +1,11 @@
+# Local Redis for development: `docker compose up -d redis`. Loopback only; no persistence (call state is
+# short-lived and may hold redacted call data, so nothing is written to disk).
+services:
+  redis:
+    image: redis:7.4-alpine
+    ports: ["127.0.0.1:6379:6379"]
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 5

@@ -126,8 +126,12 @@ export default function Dashboard() {
         body: JSON.stringify(body), signal: controller.signal,
       });
       if (res.status === 401) { signOut("Sign in again to control this call."); throw new Error(); }
-      if (!res.ok) throw new Error(res.status === 409 ? "This action is no longer available for this call."
-                                                     : "The call service could not confirm the action.");
+      if (!res.ok) throw new Error({
+        409: "This action is no longer available for this call.",
+        502: action === "transfer" ? "The phone service could not transfer the call. Screening continues; you can try again."
+                                   : "The phone service did not confirm the hangup. Check the call before trying again.",
+        503: "The call service is busy. Try again in a moment.",
+      }[res.status] || "The call service could not confirm the action.");
       return res;
     }
     try {
@@ -182,7 +186,11 @@ export default function Dashboard() {
           <button className="primary" disabled={call.peak_risk >= 70 || !call.turn_id} onClick={() => control("transfer")}>Approve transfer</button>
           <button disabled={call.peak_risk < 70} onClick={() => control("rose")}>{call.rose_active ? "Stop Rose mode" : "Start Rose mode"}</button>
           <button className="danger" onClick={() => control("hangup")}>Hang up</button>
-        </fieldset></div>
+        </fieldset>
+        {call.peak_risk >= 70 && !terminal(call) && <p className="hint" role="note">
+          {call.rose_active ? "Rose mode is on. The call ends when the Rose time limit is reached."
+                            : "High risk: this call ends automatically after about 45 seconds (default setting) unless you start Rose mode."}
+        </p>}</div>
         <section className="card"><h2>Verified evidence</h2>
           {call.evidence.length ? call.evidence.map((s,i) => <blockquote key={i}><span>{label(s.category)} · Turn {s.turn_id}</span>“{s.quote}”</blockquote>)
             : <p>No verified quotes for the latest assessment.</p>}</section>

@@ -14,16 +14,46 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from redis.exceptions import RedisError
 
 from .classifier import classify_turn, verify
-from .dashboard_api import publish_call
+from .events import publish_call
+from .logging_setup import call_ref
 from .personas import GREETING, ROSE_PROMPT, SCREENER_PROMPT
-from .twilio_webhooks import notify_risk, update_call
+from .twilio_webhooks import notify_risk, twilio_call, update_call
 from .security import redact, valid_ws_signature
 from .state_machine import CallState, CallStateMachine
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 SILENCE_SECONDS = 15
+TRANSFER_GRACE_SECONDS = 10  # > Twilio REST timeout (4 s): caller turns are skipped while a transfer is in flight
 RESPONSE_SECONDS = 12
 CONTROL_POLL_SECONDS = 0.25
+MAX_PROMPT_CHARS = 1000  # ~70 s of continuous speech; bounds stored turn, SSE, SMS quote and LLM input
+MAX_CALLER_TURNS = 20  # classifier input <= 20 x 1000 chars stays inside RESPONSE_SECONDS; evidence persists in state
+MAX_HISTORY_MESSAGES = 40  # 2 x MAX_CALLER_TURNS: one user turn plus one reply per kept turn
+
+
+def clean_prompt(prompt: str) -> str:
+    """Redact, then cap. The raw pre-slice bounds regex work; dropping the token cut at its
+    end keeps a split email/ID from slipping past redact() into the stored turn. Collapse whitespace
+    first so a digit group split by a double space, tab or newline is still one run for redact()."""
+    raw = prompt[: 2 * MAX_PROMPT_CHARS]
+    if len(prompt) > len(raw) and not raw[-1].isspace():
+        parts = raw.rsplit(None, 1)
+        raw = parts[0] if len(parts) == 2 else ""
+    return redact(" ".join(raw.split()))[:MAX_PROMPT_CHARS]
+
+
+def disconnect_delay() -> int:
+    value = int(os.getenv("DISCONNECT_DELAY_SECONDS", "45"))
+    if not 5 <= value <= 300:
+        raise ValueError("DISCONNECT_DELAY_SECONDS must be 5-300")
+    return value
+
+
+DISCONNECT_DELAY_SECONDS = disconnect_delay()
+# Hard bound on close latency: requests' timeout is per connect/read, not total.
+# TWILIO_TIMEOUT_SECONDS (4) only guarantees the abandoned send thread ends (ADR-014).
+ALERT_WAIT_SECONDS = 5
 REPROMPT = "Are you still there? Please tell me the reason for your call."
 FALLBACK = "Could you please repeat the reason for your call?"
 CLARIFY = "How does the resident know you, and how can your request be verified independently?"
@@ -39,7 +69,7 @@ async def stream_reply(history: History, *, system=SCREENER_PROMPT) -> AsyncIter
             model=os.environ["ANTHROPIC_MODEL"],
             max_tokens=120,
             system=system,
-            messages=history[first_user:],
+            messages=history[first_user:],  # type: ignore[arg-type]  # role/content dicts are MessageParam at runtime
         ) as response:
             async for token in response.text_stream:
                 if token:
@@ -62,6 +92,14 @@ class Conversation:
                 self.history.pop()
             self.playback = None
 
+    def trim(self) -> None:
+        # Oldest first, only past the cap; then restore a user turn first (Anthropic requires it).
+        overflow = len(self.history) - MAX_HISTORY_MESSAGES
+        if overflow > 0:
+            del self.history[:overflow]
+            while self.history[0]["role"] != "user":
+                del self.history[0]
+
     async def speak(self, ws: WebSocket, token: str, last: bool) -> None:
         assert self.playback is not None
         self.playback["content"] += token
@@ -71,7 +109,7 @@ class Conversation:
         try:
             async with asyncio.timeout(RESPONSE_SECONDS):
                 stream = stream_reply(context, system=ROSE_PROMPT) if rose else stream_reply(context)
-                async with aclosing(stream) as tokens:
+                async with aclosing(stream) as tokens:  # type: ignore[type-var]  # stream_reply is an async generator
                     async for token in tokens:
                         await self.speak(ws, token, last=False)
         except WebSocketDisconnect:
@@ -80,7 +118,7 @@ class Conversation:
             # Close the current talk cycle even when the provider stalls mid-sentence.
             await self.speak(ws, " " + FALLBACK, last=True)
             return
-        await self.speak(ws, "" if self.playback["content"] else FALLBACK, last=True)
+        await self.speak(ws, "" if self.playback["content"] else FALLBACK, last=True)  # type: ignore[index]  # begin_speech() set playback; interrupt() clears it only after cancelling this task
 
     async def screened_answer(self, ws, context, assessment):
         # Barge-in interrupts playback without cancelling verification of the caller turn.
@@ -100,8 +138,8 @@ class Conversation:
 async def deliver_alert(machine, sid, snapshot, signals):
     try:
         await notify_risk(machine, sid, snapshot, signals)
-    except Exception:
-        logging.getLogger(__name__).error("Caregiver SMS could not be delivered")
+    except Exception as exc:
+        log.error("event=alert_failed error_class=%s", type(exc).__name__)
 
 
 async def assess(machine, sid, turn_id, turns, alerts):
@@ -116,7 +154,8 @@ async def assess(machine, sid, turn_id, turns, alerts):
                 alerts.add(alert)
                 alert.add_done_callback(alerts.discard)
             return snapshot
-    except Exception:
+    except Exception as exc:
+        log.warning("event=assessment_failed call_ref=%s error_class=%s", call_ref(sid), type(exc).__name__)
         # Leave the turn unassessed, so even a previously issued token cannot be used.
         return None
 
@@ -128,19 +167,46 @@ async def cancel(task: asyncio.Task | None) -> None:
             await task
 
 
+async def end_call(ws, machine, sid, relay_id, alerts, reply, *, reason) -> bool:
+    # asyncio.wait never cancels: an in-flight SMS whose claim is spent must still go out.
+    if alerts:
+        await asyncio.wait(alerts, timeout=ALERT_WAIT_SECONDS)
+    closed = await machine.close_message(sid, relay_id=relay_id, unless_rose=(reason == "disconnect"))
+    if closed.state != CallState.MESSAGE_CLOSED or closed.relay_id != relay_id:
+        return False
+    log.info("event=call_closed call_ref=%s reason=%s", call_ref(sid), reason)
+    try:
+        # A reply that already died (e.g. WebSocketDisconnect) must not skip update_call.
+        with suppress(Exception):
+            await cancel(reply)
+        with suppress(Exception):
+            await ws.send_json({"type": "end"})
+        try:
+            await twilio_call(update_call, sid, status="completed", attempts=2)
+        except Exception as exc:
+            # Twilio errors can echo phone numbers: log the class only, never the message or SID.
+            log.error("event=end_call_failed reason=%s error_class=%s", reason, type(exc).__name__)
+    finally:
+        with suppress(RuntimeError):
+            await ws.close()
+    return True
+
+
 @router.websocket("/ws/relay")
 async def relay(ws: WebSocket) -> None:
     if not valid_ws_signature(ws):
+        log.warning("event=signature_rejected channel=ws")
         await ws.close(code=1008)
         return
     await ws.accept()
     session = Conversation()
     reader = reply = None
     machine = assessment = None
-    attached = False
+    attached = ended = False
     relay_id = uuid4().hex
     caller_turns = {}
-    alerts = set()
+    alerts: set[asyncio.Task] = set()
+    disconnect_deadline = None
     try:
         setup = await asyncio.wait_for(ws.receive_json(), SILENCE_SECONDS)
         if not isinstance(setup, dict) or setup.get("type") != "setup" or not setup.get("callSid"):
@@ -150,6 +216,7 @@ async def relay(ws: WebSocket) -> None:
         machine = CallStateMachine.from_env()
         snapshot = await machine.attach(sid, relay_id)
         attached = True
+        log.info("event=call_attached call_ref=%s", call_ref(sid))
         session.begin_speech()
         await session.speak(ws, GREETING, last=True)
         await publish_call(machine, sid, snapshot, transcript={"role": "assistant", "text": GREETING})
@@ -157,43 +224,58 @@ async def relay(ws: WebSocket) -> None:
         deadline = loop.time() + SILENCE_SECONDS
         control_at = loop.time() + CONTROL_POLL_SECONDS
         reprompted = False
+        transfer_since: float | None = None
         while True:
             if loop.time() >= control_at or (snapshot.rose_active and time.time() >= snapshot.rose_deadline):
                 prior_rose = snapshot.rose_active
                 snapshot = await machine.snapshot(sid)
+                if snapshot.state != CallState.APPROVED_TRANSFER:
+                    transfer_since = None  # a later transfer gets its own grace period
                 if snapshot.relay_id != relay_id or snapshot.state == CallState.MESSAGE_CLOSED:
+                    ended = True  # closed elsewhere (hangup_call logs it) or superseded
                     await ws.close()
                     return
                 if snapshot.rose_active and time.time() >= snapshot.rose_deadline:
-                    closed = await machine.close_message(sid, relay_id=relay_id)
-                    if closed.relay_id == relay_id:
-                        await cancel(reply)
-                        try:
-                            await ws.send_json({"type": "end"})
-                        finally:
-                            await asyncio.to_thread(update_call, sid, status="completed")
-                    await ws.close()
-                    return
+                    if await end_call(ws, machine, sid, relay_id, alerts, reply, reason="rose_expired"):
+                        ended = True  # end_call logged call_closed
+                        return
                 if prior_rose and not snapshot.rose_active:
                     await cancel(reply)
                     reply = None
+                # Armed from persisted state only, never from caller text or model output.
+                if snapshot.state != CallState.CONTAINMENT or snapshot.rose_active:
+                    disconnect_deadline = None  # Rose's own deadline governs
+                elif disconnect_deadline is None:
+                    disconnect_deadline = loop.time() + DISCONNECT_DELAY_SECONDS
                 control_at = loop.time() + CONTROL_POLL_SECONDS
+            if disconnect_deadline is not None and loop.time() >= disconnect_deadline:
+                if await end_call(ws, machine, sid, relay_id, alerts, reply, reason="disconnect"):
+                    ended = True  # end_call logged call_closed
+                    return
+                disconnect_deadline = None  # Rose won the race or relay superseded; next poll decides
             if reader is None:
                 reader = asyncio.create_task(ws.receive_json())
             pending = {reader, reply} if reply else {reader}
             wake = control_at if reply else min(control_at, deadline)
             if snapshot.rose_active:
                 wake = min(wake, loop.time() + max(0, snapshot.rose_deadline - time.time()))
+            if disconnect_deadline is not None:
+                wake = min(wake, disconnect_deadline)
             done, _ = await asyncio.wait(
-                pending, timeout=max(0, wake - loop.time()),
+                pending,
+                timeout=max(0, wake - loop.time()),
                 return_when=asyncio.FIRST_COMPLETED,
             )
             if reply is not None and reply in done:
                 await reply
                 reply = None
                 if session.playback and session.playback["content"]:
-                    await publish_call(machine, sid, await machine.snapshot(sid),
-                                       transcript={"role": "assistant", "text": session.playback["content"]})
+                    await publish_call(
+                        machine,
+                        sid,
+                        await machine.snapshot(sid),
+                        transcript={"role": "assistant", "text": session.playback["content"]},
+                    )
                 deadline = loop.time() + SILENCE_SECONDS
             if reader in done:
                 msg = reader.result()
@@ -207,7 +289,7 @@ async def relay(ws: WebSocket) -> None:
                         raise ValueError("invalid interrupt")
                     await cancel(reply)
                     reply = None
-                    session.interrupt(spoken)
+                    session.interrupt(spoken[:MAX_PROMPT_CHARS])
                     deadline = loop.time() + SILENCE_SECONDS
                     continue
                 if kind in ("error", "setup"):
@@ -222,13 +304,32 @@ async def relay(ws: WebSocket) -> None:
                         reprompted = False
                         if msg.get("last") is True:
                             await cancel(reply)
-                            turn_id = await machine.begin_turn(sid, relay_id=relay_id)
+                            reply = None
+                            try:
+                                turn_id = await machine.begin_turn(sid, relay_id=relay_id)
+                            except ValueError:
+                                # Transfer in flight: Twilio swaps this session for the <Dial>; closing first would
+                                # drop the call. Bounded, so a transfer that never completes still ends the session.
+                                if (await machine.snapshot(sid)).state != CallState.APPROVED_TRANSFER:
+                                    raise
+                                if transfer_since is None:
+                                    transfer_since = loop.time()
+                                if loop.time() - transfer_since > TRANSFER_GRACE_SECONDS:
+                                    raise
+                                continue
+                            transfer_since = None
                             await cancel(assessment)
-                            caller_turns[turn_id] = prompt
-                            await publish_call(machine, sid, await machine.snapshot(sid),
-                                               transcript={"role": "user", "text": prompt})
+                            # Redact before truncating so a cut number can't leave an unredacted fragment.
+                            clean = clean_prompt(prompt)
+                            caller_turns[turn_id] = clean
+                            while len(caller_turns) > MAX_CALLER_TURNS:
+                                del caller_turns[min(caller_turns)]
+                            await publish_call(
+                                machine, sid, await machine.snapshot(sid), transcript={"role": "user", "text": clean}
+                            )
                             assessment = asyncio.create_task(assess(machine, sid, turn_id, caller_turns.copy(), alerts))
-                            session.history.append({"role": "user", "content": redact(prompt)})
+                            session.history.append({"role": "user", "content": clean})
+                            session.trim()
                             context = [turn.copy() for turn in session.history if turn["content"]]
                             session.begin_speech()
                             reply = asyncio.create_task(session.screened_answer(ws, context, assessment))
@@ -258,11 +359,16 @@ async def relay(ws: WebSocket) -> None:
         await cancel(assessment)
         if machine is not None:
             try:
-                if attached:
-                    closed = await machine.close_message(sid, relay_id=relay_id)
-                    if closed.relay_id == relay_id:
-                        await publish_call(machine, sid, closed)
-            finally:
+                # Alerts first: a pending Urgent claim must see a live call, not MESSAGE_CLOSED.
                 if alerts:
-                    await asyncio.gather(*alerts, return_exceptions=True)
-                await machine.redis.aclose()
+                    await asyncio.wait(alerts, timeout=ALERT_WAIT_SECONDS)
+                # StateContention/outage on teardown: /twilio/status and the state TTL reconcile
+                with suppress(RedisError):
+                    if attached:
+                        closed = await machine.close_message(sid, relay_id=relay_id)
+                        if closed.relay_id == relay_id:
+                            if not ended:
+                                log.info("event=call_closed call_ref=%s reason=relay_exit", call_ref(sid))
+                            await publish_call(machine, sid, closed)
+            finally:
+                await machine.aclose()

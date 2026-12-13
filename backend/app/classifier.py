@@ -1,4 +1,5 @@
 """Extract quote-grounded evidence. The model never supplies scores or routing decisions."""
+
 import json
 import os
 from enum import StrEnum
@@ -7,7 +8,7 @@ from anthropic import AsyncAnthropic
 from pydantic import BaseModel, ConfigDict, StrictInt
 
 
-POLICY_VERSION = "scamshield-v1"
+POLICY_VERSION = "scamshield-v2"
 
 
 class Category(StrEnum):
@@ -21,8 +22,12 @@ class Category(StrEnum):
 
 
 WEIGHTS = {
-    Category.AUTHORITY: 25, Category.FAMILY: 25, Category.PAYMENT: 30,
-    Category.URGENCY: 15, Category.SECRECY: 20, Category.CREDENTIALS: 25,
+    Category.AUTHORITY: 25,
+    Category.FAMILY: 25,
+    Category.PAYMENT: 30,
+    Category.URGENCY: 15,
+    Category.SECRECY: 20,
+    Category.CREDENTIALS: 25,
     Category.REMOTE: 20,
 }
 
@@ -47,8 +52,12 @@ def normalized(text: str) -> str:
 
 
 def verify(result: Classification, turn_id: int, caller_turns: dict[int, str]) -> Classification:
-    if (not caller_turns or max(caller_turns) != turn_id or result.turn_id != turn_id
-            or result.policy_version != POLICY_VERSION):
+    if (
+        not caller_turns
+        or max(caller_turns) != turn_id
+        or result.turn_id != turn_id
+        or result.policy_version != POLICY_VERSION
+    ):
         raise ValueError("Mismatched classifier turn or policy")
     verified = []
     for signal in result.signals:
@@ -74,6 +83,8 @@ async def classify_turn(turn_id: int, caller_turns: dict[int, str]) -> Classific
         "turn. Include earlier evidence that remains relevant. Omit resolved or unsupported "
         "signals. Report uncertainty separately. Suspicious payments include gift cards, "
         "crypto or wires. Examples of remote access include screen sharing and AnyDesk. "
+        "The text [redacted] marks a value masked for privacy; quote it verbatim when it is "
+        "part of your cited substring, but it is not evidence by itself. "
         f"Echo the latest turn ID and policy version {POLICY_VERSION}."
     )
     async with AsyncAnthropic(max_retries=0, timeout=8.0) as client:
@@ -81,8 +92,7 @@ async def classify_turn(turn_id: int, caller_turns: dict[int, str]) -> Classific
             model=os.getenv("ANTHROPIC_CLASSIFIER_MODEL") or os.environ["ANTHROPIC_MODEL"],
             max_tokens=1200,
             system=system,
-            messages=[{"role": "user", "content": json.dumps({"latest_turn_id": turn_id,
-                                                               "caller_turns": turns})}],
+            messages=[{"role": "user", "content": json.dumps({"latest_turn_id": turn_id, "caller_turns": turns})}],
             output_format=Classification,
         )
     if response.parsed_output is None or response.stop_reason != "end_turn":
