@@ -7,7 +7,7 @@ focus_track: "security"
 priority: "P0"
 status: "accepted"
 implementation_status: "implemented"
-version: "1.1"
+version: "1.2"
 created: "2026-12-11"
 author: "requirement-author-agent"
 reviewer: "requirement-reviewer-agent"
@@ -31,4 +31,4 @@ verification_method: "test"
 pytest suites listed in test_files cover items 1-7.
 
 ## Open items
-- Prompt injection through the real LLM path: `stream_reply` is mocked in all tests (see NFR-007). The mocked-model case is covered by `test_untrusted_speech_and_model_output_are_only_dialogue`.
+- Prompt injection through the real LLM path: closed (PLAN-008). `test_injected_model_output_through_real_sdk_path` stubs only `AsyncAnthropic` and runs the real `classify_turn`, `verify` and `stream_reply`; injected output gains no authority. The mocked-model case stays covered by `test_untrusted_speech_and_model_output_are_only_dialogue`.

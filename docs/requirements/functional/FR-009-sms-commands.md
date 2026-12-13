@@ -5,12 +5,12 @@ type: "functional"
 priority: "P0"
 status: "accepted"
 implementation_status: "implemented"
-version: "1.1"
+version: "1.2"
 created: "2026-12-11"
 author: "requirement-author-agent"
 reviewer: "requirement-reviewer-agent"
 source_files: ["backend/app/twilio_webhooks.py `sms`"]
-test_files: ["tests/test_twilio_webhooks.py::test_authenticated_hangup_ignores_optouts_and_replay", "tests/test_twilio_webhooks.py::test_approval_call_binding_single_use_and_fixed_destination", "tests/test_adversarial.py::test_sms_bursts_and_reserved_commands", "tests/test_twilio_failures.py", "tests/test_resource_bounds.py"]
+test_files: ["tests/test_twilio_webhooks.py::test_authenticated_hangup_ignores_optouts_and_replay", "tests/test_twilio_webhooks.py::test_approval_call_binding_single_use_and_fixed_destination", "tests/test_adversarial.py::test_sms_bursts_and_reserved_commands", "tests/test_twilio_failures.py", "tests/test_resource_bounds.py", "tests/test_adversarial.py::test_hangup_code_expired_is_inert", "tests/test_adversarial.py::test_hangup_code_bound_to_other_call_ends_only_that_call"]
 depends_on: ["FR-007", "FR-008", "FR-010"]
 implements: ["US-008", "US-009"]
 spec_refs: ["IDEA.md §4 (HANGUP <call-code>, never END/STOP/CANCEL)"]
@@ -48,7 +48,7 @@ HANGUP SHALL consume the code with `GETDEL`, then run the hangup (FR-010). Expir
 
 **Acceptance Criteria:**
 - AC-1: A second HANGUP with the same code does nothing.
-- AC-2: A code issued for call A never hangs up call B (untested; only replay, AC-1, is covered).
+- AC-2: A code issued for call A never hangs up call B (covered by `test_hangup_code_bound_to_other_call_ends_only_that_call`).
 
 ### FR-009.5: APPROVE
 APPROVE SHALL look up the call by code (non-consuming `GET`) and call `transfer_call` with the supplied token; single use is enforced by FR-007.
@@ -72,6 +72,6 @@ Under `StateContention`, APPROVE never transfers (the code and token digest are 
 | FR-009.1 | tests/test_twilio_webhooks.py::test_authenticated_hangup_ignores_optouts_and_replay; tests/test_twilio_failures.py::test_sms_unconfigured_channel_403 | twilio_webhooks.py `sms` |
 | FR-009.2 | none for whitespace tolerance and non-hex/wrong-length codes (untested); tests/test_adversarial.py::test_sms_bursts_and_reserved_commands covers other grammar cases (unverified per-case) | twilio_webhooks.py `sms` |
 | FR-009.3 | tests/test_twilio_webhooks.py::test_authenticated_hangup_ignores_optouts_and_replay | twilio_webhooks.py `sms` |
-| FR-009.4 | replay only: tests/test_twilio_webhooks.py::test_authenticated_hangup_ignores_optouts_and_replay; expired and other-call codes: untested | twilio_webhooks.py `sms` |
+| FR-009.4 | replay: tests/test_twilio_webhooks.py::test_authenticated_hangup_ignores_optouts_and_replay; expired: tests/test_adversarial.py::test_hangup_code_expired_is_inert; other-call: tests/test_adversarial.py::test_hangup_code_bound_to_other_call_ends_only_that_call | twilio_webhooks.py `sms` |
 | FR-009.5 | tests/test_twilio_webhooks.py::test_approval_call_binding_single_use_and_fixed_destination | twilio_webhooks.py `sms` |
 | FR-009.6 | tests/test_twilio_webhooks.py; tests/test_twilio_failures.py | twilio_webhooks.py `sms` |

@@ -122,7 +122,7 @@ async def notify_risk(machine, sid, snapshot, signals):
         body = f"{band}: risk {snapshot.current_risk}, peak {snapshot.peak_risk}."
         if signals:
             signal = signals[-1]
-            quote = " ".join(redact(signal.quote).split())[:120]
+            quote = redact(" ".join(signal.quote.split()))[:120]
             body += f' Evidence (turn {signal.turn_id}): "{quote}".'
         body += f" Reply HANGUP {code}."
         if band == "Review":

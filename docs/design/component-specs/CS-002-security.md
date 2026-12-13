@@ -43,7 +43,7 @@ Signature rebuild using only the configured origin (ADR-010). The WS check enume
 - ADR-015 / NFR-002.6: no change to `redact` itself. The new caller is `ws_relay.py` `relay` (CS-005; implemented in PLAN-002). The classifier prompt (CS-003) now notes that `[redacted]` marks masked values.
 - NFR-002.7 (open): extra PII classes (names, addresses) would extend `_SENSITIVE_NUMBER`; keep it idempotent.
 - ADR-017 / NFR-006 (implemented, PLAN-006): signature rejections (`403`, WS `1008`) are logged as `event=signature_rejected channel=form` in `require_twilio_form` and `channel=ws` in the CS-005 reject branch, with no URL query, body or header values.
-- Urgent SMS redaction gap (CLAUDE.md "Still open"): the SMS quote is redacted in CS-006, so no change here, but a test is missing.
+- Urgent SMS redaction (PLAN-008, implemented): `redact` is unchanged; callers now collapse whitespace first (CS-005 `clean_prompt`, CS-006 `notify_risk`) so the `[ .-]?` separator rule sees single spaces. Covered by `test_alert_sms_bodies_never_carry_caller_pii`. Known gaps: comma/slash-separated and spoken digits.
 
 ## Traceability
 | Requirement | Evidence |

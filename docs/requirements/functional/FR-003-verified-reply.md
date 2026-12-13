@@ -5,7 +5,7 @@ type: "functional"
 priority: "P0"
 status: "accepted"
 implementation_status: "implemented"
-version: "1.0"
+version: "1.1"
 created: "2026-12-11"
 author: "requirement-author-agent"
 reviewer: "requirement-reviewer-agent"
@@ -62,7 +62,7 @@ On a non-None assessment the server SHALL publish a dashboard event with verifie
 | Sub-req | Test file | Source reference |
 |---------|-----------|-----------------|
 | FR-003.1 | tests/test_ws_relay.py::test_relay_verifies_only_final_caller_turns_and_enforces_bands | ws_relay.py:85-87 |
-| FR-003.2 | tests/test_ws_relay.py::test_relay_verifies_only_final_caller_turns_and_enforces_bands (CONTAIN/CLARIFY only); AC-4 (screener stream, max_tokens 120, 12 s limit): none, stream_reply is mocked; tests/test_rose_mode.py::test_deadline_ends_call_during_generation | ws_relay.py:88-97 |
+| FR-003.2 | tests/test_ws_relay.py::test_relay_verifies_only_final_caller_turns_and_enforces_bands (CONTAIN/CLARIFY only); AC-3/AC-4 (FALLBACK on failed assessment; screener stream, max_tokens 120) through the real `stream_reply`: tests/test_adversarial.py::test_injected_model_output_through_real_sdk_path; tests/test_rose_mode.py::test_deadline_ends_call_during_generation | ws_relay.py:88-97 |
 | FR-003.3 | tests/test_ws_relay.py::test_failed_classifier_blocks_existing_approval_and_disconnect_closes_call | ws_relay.py:119-121 |
-| FR-003.4 | tests/test_adversarial.py::test_untrusted_speech_and_model_output_are_only_dialogue | personas.py:12-20 |
+| FR-003.4 | tests/test_adversarial.py::test_untrusted_speech_and_model_output_are_only_dialogue; tests/test_adversarial.py::test_injected_model_output_through_real_sdk_path | personas.py:12-20 |
 | FR-003.5 | none for failure isolation (untested); tests/test_adversarial.py::test_private_caller_data_redacted_through_relay_alert_and_replay covers publish/alert | ws_relay.py:100-118 |

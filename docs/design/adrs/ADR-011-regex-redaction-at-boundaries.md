@@ -28,3 +28,4 @@ We will redact with regexes (4+ digits allowing spaces/dots/dashes, parenthesize
 ## Consequences
 - Positive: simple, dependency-free, testable; no raw transcripts at rest.
 - Negative: heuristic (spelled-out digits and unusual formats can pass); the raw prompt was formerly held in `caller_turns` and sent to the classifier; ADR-015 (implemented in PLAN-002) now redacts once at ingress (`ws_relay.py` `relay`), so only redacted text reaches `caller_turns` and the classifier.
+- As built (PLAN-008): callers collapse whitespace before `redact` (`clean_prompt`, `notify_risk`), so digit groups split by double spaces, tabs or newlines are masked; the regex is unchanged. Known gaps (follow-up): comma/slash-separated groups, spoken-word numbers and zero-width separators still pass.

@@ -25,7 +25,7 @@ Status legend: **BUILT** = in the code today; **PLANNED** = specified by a requi
 | NFR-004 items 4-8 shared Redis client, state TTL, history/prompt bounds, WATCH retry limit | IMPLEMENTED in PLAN-005 (ADR-016): lifespan-owned shared client, `CALL_STATE_TTL_SECONDS` (86400), `MAX_WATCH_RETRIES = 10` with `StateContention(RedisError)`, caps 1000 chars / 20 turns / 40 messages; known gaps in NFR-004 |
 | NFR-006 items 1-2 health endpoint, structured logs | IMPLEMENTED in PLAN-006 (ADR-017): `logging_setup.py` JSON logs with `call_ref`, `GET /healthz`, `GET /readyz` (1 s Redis PING); known gaps in NFR-006 (uvicorn logs not JSON, run with `--no-access-log`); item 3 metrics deferred, not covered by ADR-017 |
 | NFR-007 item 5 lint, types, CI, `.env.example` | IMPLEMENTED in PLAN-007 (ADR-018): `pyproject.toml`, Ruff, mypy, `.github/workflows/ci.yml` (3.11 + 3.13), coverage gate 80 |
-| NFR-007 item 6 extra adversarial tests | PLANNED |
+| NFR-007 item 6 extra adversarial tests | IMPLEMENTED in PLAN-008: real-SDK injection path, expired/other-call HANGUP, Review/Urgent SMS redaction; Rose idle cutoff already covered; fixed a whitespace-split redaction leak (`clean_prompt`, `notify_risk`); known gaps: comma/slash-separated and spoken digits |
 
 ## 1. Component Diagram
 

@@ -33,12 +33,13 @@ MAX_HISTORY_MESSAGES = 40  # 2 x MAX_CALLER_TURNS: one user turn plus one reply 
 
 def clean_prompt(prompt: str) -> str:
     """Redact, then cap. The raw pre-slice bounds regex work; dropping the token cut at its
-    end keeps a split email/ID from slipping past redact() into the stored turn."""
+    end keeps a split email/ID from slipping past redact() into the stored turn. Collapse whitespace
+    first so a digit group split by a double space, tab or newline is still one run for redact()."""
     raw = prompt[: 2 * MAX_PROMPT_CHARS]
     if len(prompt) > len(raw) and not raw[-1].isspace():
         parts = raw.rsplit(None, 1)
         raw = parts[0] if len(parts) == 2 else ""
-    return redact(raw)[:MAX_PROMPT_CHARS]
+    return redact(" ".join(raw.split()))[:MAX_PROMPT_CHARS]
 
 
 def disconnect_delay() -> int:

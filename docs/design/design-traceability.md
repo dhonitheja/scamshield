@@ -41,7 +41,7 @@ Source: CS/DI frontmatter (`satisfies_fr`, `satisfies_nfr`, `constrained_by_adrs
 | NFR-004 resource bounds (implemented, PLAN-005) | CS-004, CS-005, CS-006, CS-007, CS-008 | DI-003, DI-005 | ADR-009, 016 |
 | NFR-005 latency | CS-005 | DI-002 | ADR-003 |
 | NFR-006 observability (items 1-2 implemented, PLAN-006) | CS-002, CS-005, CS-006, CS-008 | - | ADR-017 |
-| NFR-007 maintainability (item 5 implemented, PLAN-007) | CS-008 | - | ADR-018 |
+| NFR-007 maintainability (items 5-6 implemented, PLAN-007, PLAN-008) | CS-008 | - | ADR-018 |
 | NFR-008 portability (item 5 implemented, PLAN-007) | CS-008, CS-009 | DI-001..005 | ADR-009, ADR-018 |
 
 ## 3. DI -> FR

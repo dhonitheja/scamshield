@@ -5,12 +5,12 @@ type: "functional"
 priority: "P0"
 status: "accepted"
 implementation_status: "implemented"
-version: "1.1"
+version: "1.2"
 created: "2026-12-11"
 author: "requirement-author-agent"
 reviewer: "requirement-reviewer-agent"
 source_files: ["backend/app/twilio_webhooks.py `notify_risk`", "backend/app/state_machine.py:220-236", "backend/app/ws_relay.py:100-105"]
-test_files: ["tests/test_twilio_webhooks.py::test_max_one_alert_per_band_and_closed_transfer_gate", "tests/test_adversarial.py::test_sms_bursts_and_reserved_commands", "tests/test_adversarial.py::test_private_caller_data_redacted_through_relay_alert_and_replay", "tests/test_twilio_failures.py"]
+test_files: ["tests/test_twilio_webhooks.py::test_max_one_alert_per_band_and_closed_transfer_gate", "tests/test_adversarial.py::test_sms_bursts_and_reserved_commands", "tests/test_adversarial.py::test_private_caller_data_redacted_through_relay_alert_and_replay", "tests/test_twilio_failures.py", "tests/test_adversarial.py::test_alert_sms_bodies_never_carry_caller_pii", "tests/test_adversarial.py::test_hangup_code_expired_is_inert"]
 depends_on: ["FR-005", "FR-006", "FR-007"]
 implements: ["US-007", "US-017"]
 spec_refs: ["IDEA.md §4 (Review / Urgent alerts; redact before SMS)"]
@@ -52,7 +52,7 @@ Each delivered alert SHALL carry a 10-hex-char uppercase code stored at `scamshi
 The body SHALL include band, current and peak risk, the last evidence quote redacted and truncated to 120 characters with its turn id, and `Reply HANGUP <code>`. Review messages SHALL additionally include `APPROVE <code> <token>` when an approval can be issued.
 
 **Acceptance Criteria:**
-- AC-1: SMS contains no raw digits runs, phone numbers or emails from the quote.
+- AC-1: SMS contains no raw digits runs, phone numbers or emails from the quote. The quote is whitespace-collapsed, then redacted, then cut to 120 chars (`redact(" ".join(quote.split()))[:120]`), so digit groups split by double spaces or newlines are masked. Known gap: comma/slash-separated groups and spoken digits (ADR-011). The quote is caller-authored text and may include fake "Reply APPROVE" wording; it carries no authority because codes are hashed and call-bound.
 - AC-2: Urgent SMS contains no APPROVE instruction or token.
 - AC-3: If approval issue fails (ineligible), the Review SMS is sent with HANGUP only.
 
@@ -76,7 +76,7 @@ Known gap: the claim is consumed before sending, so a send failure loses that ba
 | FR-008.1 | tests/test_twilio_webhooks.py::test_max_one_alert_per_band_and_closed_transfer_gate | twilio_webhooks.py `notify_risk` |
 | FR-008.2 | same; tests/test_adversarial.py::test_sms_bursts_and_reserved_commands | state_machine.py:220-236 |
 | FR-008.3 | none | twilio_webhooks.py `notify_risk` |
-| FR-008.4 | tests/test_twilio_webhooks.py | twilio_webhooks.py `code_key`, `notify_risk` |
-| FR-008.5 | tests/test_adversarial.py::test_private_caller_data_redacted_through_relay_alert_and_replay | twilio_webhooks.py `notify_risk` |
+| FR-008.4 | tests/test_twilio_webhooks.py; tests/test_adversarial.py::test_hangup_code_expired_is_inert (TTL set, expired code inert) | twilio_webhooks.py `code_key`, `notify_risk` |
+| FR-008.5 | tests/test_adversarial.py::test_private_caller_data_redacted_through_relay_alert_and_replay; tests/test_adversarial.py::test_alert_sms_bodies_never_carry_caller_pii (Review and Urgent, 9 formats; AC-1 and AC-2) | twilio_webhooks.py `notify_risk` |
 | FR-008.6 | none | twilio_webhooks.py `phone` |
 | FR-008.7 | tests/test_twilio_failures.py::test_deliver_alert_logs_class_only | ws_relay.py `deliver_alert` |

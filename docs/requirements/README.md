@@ -20,7 +20,7 @@ These requirements describe ScamShield 0.2.0 as built. They were taken from the 
 - NFR-004: shared Redis lifecycle, a TTL on call state, bounded history, prompt cap and bounded WATCH retries. Implemented (PLAN-005, ADR-016); US-019 is implemented (AC-3 health/logs in PLAN-006, AC-4 CI in PLAN-007).
 - NFR-005: a latency target.
 - NFR-006: logging and a health endpoint. Items 1-2 implemented (PLAN-006, ADR-017); item 3 metrics deferred.
-- NFR-007: CI, lint, types, `pyproject.toml` and `.env.example` implemented (PLAN-007, ADR-018); the remaining adversarial tests are open.
+- NFR-007: CI, lint, types, `pyproject.toml` and `.env.example` implemented (PLAN-007, ADR-018); item 6 adversarial tests implemented (PLAN-008, 185 tests). Known redaction gaps: comma/slash-separated and spoken-word digits.
 
 ## Scope decisions at Define sign-off (2026-12-11)
 

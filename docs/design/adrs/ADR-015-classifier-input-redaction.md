@@ -34,3 +34,4 @@ We will redact once at ingress: `caller_turns[turn_id] = redact(prompt)` so clas
 ## Consequences
 - Positive: raw numbers never leave the relay process memory; one string for verification.
 - Negative: the classifier cannot see digit strings, so amounts and years are masked too ("$5000" -> "$[redacted]"), which may weaken PAYMENT detection; quote checks run against redacted text.
+- As built (PLAN-008): the single ingress is `slice, drop cut token, collapse whitespace, redact, cap 1000` in `ws_relay.clean_prompt`. No `POLICY_VERSION` bump: `verify` already whitespace-normalizes, so quotes still match. Known gaps: see ADR-011.
