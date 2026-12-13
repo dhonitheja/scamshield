@@ -34,6 +34,11 @@ jobs:
       - run: pip-audit -r constraints.txt --no-deps --disable-pip
       - run: npm audit --omit=dev --audit-level=high
         working-directory: dashboard
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t scamshield-backend .
   dashboard:
     runs-on: ubuntu-latest
     defaults:

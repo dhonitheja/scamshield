@@ -19,7 +19,7 @@ verification_method: "test"
 # NFR-007: Maintainability (ISO/IEC 25010)
 
 ## Requirements (implemented)
-1. The test suite SHALL pass in full: 201 passing tests across 13 files in `tests/` (coverage 97.88% on `backend/app`, `.venv\Scripts\python -m pytest -q --cov`), plus 8 dashboard tests in 2 files (`cd dashboard; npm test`: vitest, jsdom, @testing-library/react; run in CI).
+1. The test suite SHALL pass in full: 211 passing tests across 13 files in `tests/` (coverage 97.88% on `backend/app`, `.venv\Scripts\python -m pytest -q --cov`), plus 8 dashboard tests in 2 files (`cd dashboard; npm test`: vitest, jsdom, @testing-library/react; run in CI).
 2. The adversarial suite (`tests/test_adversarial.py`) SHALL cover: untrusted speech and mocked model output, caller-ID spoofing, late/fabricated evidence, SMS bursts and reserved commands (STOP/END/CANCEL, lowercase and bare HANGUP), Rose toggle at the last second and ROSE_DURATION_SECONDS above 600, and redaction through relay history, Redis keys and replay. Dashboard transfer happy path is covered. Item 6 additions (PLAN-008): prompt injection through the real classifier and screener path with only `AsyncAnthropic` stubbed, expired and other-call HANGUP codes, and Review/Urgent SMS redaction (9 formats).
 3. Dependency ranges SHALL be declared in `requirements.txt`.
 4. `docs/API.md` (104 lines) and `docs/ARCHITECTURE.md` (82 lines) no longer contain Milestone-1 wording (checked by grep); line-by-line accuracy against the code SHOULD be confirmed in Design phase.

@@ -3,6 +3,7 @@
 import json
 import os
 from enum import StrEnum
+from functools import cache
 
 from anthropic import AsyncAnthropic
 from pydantic import BaseModel, ConfigDict, StrictInt
@@ -72,6 +73,12 @@ def risk_score(evidence: dict[str, int]) -> int:
     return min(100, sum(WEIGHTS[Category(category)] for category in evidence))
 
 
+@cache
+def anthropic_client() -> AsyncAnthropic:
+    """One client per process: reuses pooled HTTPS connections instead of a new TLS handshake per turn."""
+    return AsyncAnthropic(max_retries=0)
+
+
 async def classify_turn(turn_id: int, caller_turns: dict[int, str]) -> Classification:
     turns = caller_turns.copy()
     if not turns or max(turns) != turn_id:
@@ -87,14 +94,17 @@ async def classify_turn(turn_id: int, caller_turns: dict[int, str]) -> Classific
         "part of your cited substring, but it is not evidence by itself. "
         f"Echo the latest turn ID and policy version {POLICY_VERSION}."
     )
-    async with AsyncAnthropic(max_retries=0, timeout=8.0) as client:
-        response = await client.messages.parse(
+    response = (
+        await anthropic_client()
+        .with_options(timeout=8.0)
+        .messages.parse(
             model=os.getenv("ANTHROPIC_CLASSIFIER_MODEL") or os.environ["ANTHROPIC_MODEL"],
             max_tokens=1200,
             system=system,
             messages=[{"role": "user", "content": json.dumps({"latest_turn_id": turn_id, "caller_turns": turns})}],
             output_format=Classification,
         )
+    )
     if response.parsed_output is None or response.stop_reason != "end_turn":
         raise ValueError("Incomplete classifier response")
     return verify(response.parsed_output, turn_id, turns)

@@ -9,7 +9,13 @@ All notable changes to ScamShield are documented here. The format follows
 ### Added
 - CI `audit` job: `pip-audit` on the pinned `constraints.txt` and `npm audit --omit=dev --audit-level=high` for the dashboard.
 - Dependabot weekly update PRs for pip, npm and GitHub Actions.
+- Backend `Dockerfile` (Python 3.13 slim, non-root, `PORT` env, `HEALTHCHECK` on `/readyz`) and a CI job that builds it.
+- Redaction masks runs of 4+ spoken or comma-separated digits ("four one one one", "4, 1, 1, 1") before storage, logs, SMS and SSE (NFR-002.7).
 - Tests for previously untested refusal paths: Rose cumulative 600 s budget and invalid durations (FR-011.6), approval TTL bounds 1-300 s (FR-007.2), malformed ConversationRelay frames close with 1008 (FR-002).
+
+### Changed
+- The greeting now says the caller is talking to an automated call assistant (AI disclosure).
+- One process-wide Anthropic client serves the screener and the classifier, reusing pooled connections instead of a new TLS handshake per call.
 
 ## [0.2.0] - 2026-12-13
 

@@ -319,17 +319,13 @@ def fake_sdk(monkeypatch, respond, reply=()):
         yield SimpleNamespace(text_stream=tokens())
 
     class Client:
-        def __init__(self, **_):
-            self.messages = SimpleNamespace(parse=parse, stream=stream)
+        messages = SimpleNamespace(parse=parse, stream=stream)
 
-        async def __aenter__(self):
+        def with_options(self, **_):
             return self
 
-        async def __aexit__(self, *exc):
-            return False
-
     for module in (classifier, ws_relay):
-        monkeypatch.setattr(module, "AsyncAnthropic", Client)
+        monkeypatch.setattr(module, "anthropic_client", Client)
     monkeypatch.setattr(ws_relay, "classify_turn", classifier.classify_turn)
     monkeypatch.setenv("ANTHROPIC_MODEL", "offline-model")
     monkeypatch.delenv("ANTHROPIC_CLASSIFIER_MODEL", raising=False)
