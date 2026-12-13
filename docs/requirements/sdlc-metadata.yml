@@ -43,21 +43,23 @@ sdlc:
         architect_clarifier: { status: "completed" }
         code_reviewer: { status: "completed" }
         reqs_sync: { status: "completed" }
-      plans: ["PLAN-001", "PLAN-002", "PLAN-003", "PLAN-004", "PLAN-005", "PLAN-006", "PLAN-007", "PLAN-008", "PLAN-009"]
+      plans: ["PLAN-001", "PLAN-002", "PLAN-003", "PLAN-004", "PLAN-005", "PLAN-006", "PLAN-007", "PLAN-008", "PLAN-009", "PLAN-010"]
     verify:
-      status: "pending"
+      status: "completed"
+      evidence: "validation-reviewer VERDICT: PASS 2026-12-13 (READY FOR RELEASE, cycle 1); independent re-run 185 passed"
       agents:
-        coverage_analyst: { status: "pending" }
-        independent_code_reviewer: { status: "pending" }
-        static_dynamic_analyzer: { status: "pending" }
-        regression_tester: { status: "pending" }
-        validation_reviewer: { status: "pending" }
+        coverage_analyst: { status: "completed" }
+        independent_code_reviewer: { status: "completed" }
+        static_dynamic_analyzer: { status: "completed" }
+        regression_tester: { status: "completed" }
+        validation_reviewer: { status: "completed" }
     release:
-      status: "pending"
+      status: "completed"
+      evidence: "release-reviewer VERDICT: PASS 2026-12-13 (8/8, PUBLISH GATE APPROVED); staged v0.2.0"
       agents:
-        release_planner: { status: "pending" }
-        release_author: { status: "pending" }
-        release_reviewer: { status: "pending" }
+        release_planner: { status: "completed" }
+        release_author: { status: "completed" }
+        release_reviewer: { status: "completed" }
     operate:
       status: "pending"
       agents:
@@ -108,3 +110,7 @@ sdlc:
       - "2026-12-13 develop code_reviewer PASS -- new-reqs attempt 2 PASS; 185/185; ruff/mypy/matrix clean"
       - "2026-12-13 develop code_reviewer PASS -- PLAN-009 impl PASS; build ok; 185/185"
       - "2026-12-13 develop code_reviewer PASS -- PLAN-009 new-reqs PASS; matrix clean; 185/185"
+      - "2026-12-13 verify validation_reviewer PASS -- cycle 1 READY FOR RELEASE; 185/185 x3, cov 97.04%, build ok, 20/20 US, 0 blockers; 9 follow-ups"
+      - "2026-12-13 release release_reviewer PASS -- 8/8 PASS; publish gate APPROVED; v0.2.0 staged"
+      - "2026-12-13 develop code_reviewer FAIL -- B-1 cancelled reply not reset on skipped transfer turn"
+      - "2026-12-13 develop code_reviewer PASS -- cycle 2: B-1 fixed; W-7 applied after"

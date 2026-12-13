@@ -1,0 +1,82 @@
+# Changelog
+
+All notable changes to ScamShield are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/) (pre-1.0: minor versions may include behavior changes).
+
+## [0.2.0] - 2026-12-13
+
+First tagged release. Hardening milestone.
+
+### Added
+
+- Dashboard tests: vitest, jsdom and @testing-library/react (`cd dashboard; npm test`, run in CI). 8 tests cover the
+  caregiver actions and the Next.js config (FR-013, PLAN-010).
+- `compose.yaml` (Redis 7.4, loopback, no persistence), `constraints.txt` (pinned versions; install with
+  `-c constraints.txt`; verified on Linux Python 3.11 in Docker, 189 passed) and `README.md` quickstart.
+- Dashboard events for REST actions: the transfer token request publishes AWAITING_APPROVAL, and `transfer_call`
+  publishes APPROVED_TRANSFER after a successful update or the reverted state after a failure (FR-012).
+- High-risk auto-disconnect (FR-015): a call in CONTAINMENT is ended after `DISCONNECT_DELAY_SECONDS`
+  (default 45, valid 5-300) unless Rose mode is active. The dashboard shows a notice beside the Rose control (CS-009).
+- `POST /twilio/status` reconciles call state on a terminal `CallStatus`. Exactly one closing event is published,
+  and unknown call SIDs create no state (FR-014).
+- `GET /healthz` and `GET /readyz` (Redis PING within 1 s; 503 `redis_unreachable` otherwise), and JSON logs without
+  PII that identify calls by `call_ref` (NFR-006).
+- Ruff, mypy, an 80% coverage gate and GitHub Actions CI (Python 3.11 and 3.13, plus the dashboard build),
+  `requirements-dev.txt` and `.env.example` (NFR-007).
+- New env var `CALL_STATE_TTL_SECONDS` (default 86400, must be greater than 600).
+
+### Changed
+
+- Twilio REST calls are bounded (4 s timeout, 0.5 s backoff). Hangup and relay `end_call` make 2 attempts and transfer
+  makes 1. Errors are logged by class and `http_status` only, and a failed alert send releases the alert claim (NFR-003).
+- One shared Redis client, a TTL on every state write, and WATCH retries capped at 10 jittered attempts, after which
+  `StateContention` is raised: dashboard 503 with `Retry-After`, `/twilio/sms` empty TwiML, relay close 1011, and
+  hangup is still sent (NFR-004).
+- Relay caps: prompt pre-sliced to 2000 chars, 1000 chars after redaction, 20 caller turns and 40 history messages.
+- An unconfigured SMS channel returns 403.
+- Invalid `DISCONNECT_DELAY_SECONDS` or `CALL_STATE_TTL_SECONDS` fails at import.
+- A Twilio failure on dashboard transfer/hangup returns 502. After a failed transfer the call reverts to
+  SCREENING/REVIEW (`cancel_transfer`) and the caregiver can issue a new approval; the used credential stays consumed.
+- While a transfer is in flight the relay skips final caller prompts for up to `TRANSFER_GRACE_SECONDS` (10) instead of
+  closing with 1008, so Twilio can swap in the `<Dial>`.
+- Dashboard shows status-specific text for 502 (transfer vs hangup) and 503.
+- `uvicorn --env-file .env` is the documented way to load `.env.example` values.
+- `requirements.txt` is runtime-only; pytest and fakeredis moved to `requirements-dev.txt`.
+- One-time `ruff format` pass; no behavior change.
+
+### Fixed
+
+- A failed transfer left the call in APPROVED_TRANSFER, so the next caller prompt dropped it (PLAN-004 Ambiguity 2).
+- Dashboard live updates: Next.js gzip buffered the proxied SSE stream (`compress: false`).
+- Digit groups split by double spaces, tabs or newlines bypassed redaction and could reach SMS, the dashboard and the
+  classifier (NFR-002.8).
+
+### Security
+
+- Caller turns are redacted once at ingress, before the classifier (NFR-002.6, ADR-015).
+- 17 adversarial tests: real-SDK injection path, expired and other-call HANGUP codes, and SMS PII across 9 formats.
+- `.gitignore` now ignores `.env`.
+
+### Known gaps
+
+- Comma/slash-separated digits, spoken-word numbers and zero-width separators still bypass `redact()`.
+- A HANGUP code for an already-closed call still sends a Twilio hangup to that call's own SID.
+- SMS evidence can quote up to 120 chars of caller text.
+- uvicorn access logs are plaintext; run with `--no-access-log`.
+- Metrics are deferred (ADR-017).
+- CI uses fakeredis, not a real Redis.
+- The dashboard has tests but no lint.
+- A read timeout after Twilio already applied the `<Dial>` can let a quick caregiver retry dial the senior twice (W-2).
+- Caller speech during the transfer window is not assessed or transcribed (W-4).
+- The backend suite against a real Redis is not in CI (the test harness's TestClient cancels the relay task on context exit).
+- No Python dependency audit (pip-audit) in CI yet.
+
+### Migration
+
+- Set `CALL_STATE_TTL_SECONDS` and `DISCONNECT_DELAY_SECONDS` within their ranges, or leave them unset.
+- Point the phone number's "Call status changes" webhook (or `StatusCallback`) at
+  `https://<PUBLIC_BASE_URL>/twilio/status`. The service does not configure this (see `docs/API.md`).
+- Dashboard and API clients should handle 503 with `Retry-After`.
+- Configure `TWILIO_ACCOUNT_SID`, `TWILIO_PHONE_NUMBER` and `CAREGIVER_PHONE_NUMBER`, or `/twilio/sms` returns 403.
+- Install development dependencies from `requirements-dev.txt`.
