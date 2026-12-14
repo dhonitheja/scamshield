@@ -63,6 +63,8 @@ export default function Dashboard() {
   const call = calls[selected];
   const records = Object.values(calls).reverse();
   const active = records.filter(item => !terminal(item)).length;
+  const urgent = records.filter(item => !terminal(item) && item.peak_risk >= 70).length;
+  const quotes = records.reduce((sum, item) => sum + (item.evidence?.length || 0), 0);
 
   function signOut(message = "") {
     operation.current?.abort();
@@ -170,14 +172,24 @@ export default function Dashboard() {
       <button onClick={() => signOut()}>Sign out</button></div></header>
     <main className="workspace">
       <div className="title"><h1>Call monitor</h1><span>{active} active {active === 1 ? "call" : "calls"}</span></div>
+      <div className="stats">
+        <div className="stat"><b>{records.length}</b><span>Calls screened</span></div>
+        <div className={"stat " + (urgent ? "urgent" : "")}><b>{urgent}</b><span>High-risk now</span></div>
+        <div className="stat"><b>{quotes}</b><span>Verified quotes</span></div>
+      </div>
       <div className="grid"><aside><h2>Recent calls</h2>
         {records.length === 0 && <p>Waiting for the first screened call.</p>}
         {records.map(item => <button key={item.callSid} className={"pick " + (selected === item.callSid ? "selected" : "")}
           aria-pressed={selected === item.callSid} onClick={() => { select(item.callSid); setNotice(""); }}>
-          <strong>{item.callSid}</strong><span>{label(item.state)}</span>
+          <strong>{item.callSid}</strong><span><i className={"dot " + band(item.peak_risk)} aria-hidden="true"/>{label(item.state)}</span>
         </button>)}
       </aside>
-      {call ? <section className="details"><div className="card summary">
+      {call ? <section className="details">
+        {call.peak_risk >= 70 && !terminal(call) && <div className="alert" role="alert">
+          <strong>Likely scam in progress</strong>
+          <span>{call.rose_active ? "Grandma Rose is keeping the caller talking. Nothing can be transferred." : "Review the evidence below, then hang up or start Rose mode."}</span>
+        </div>}
+        <div className="card summary">
         <div className="heading"><h2>Call overview</h2><span className={"badge " + band(call.peak_risk)}>{label(call.state)}</span></div>
         <code>{call.callSid}</code>
         <div className="meters"><Meter name="Current risk" value={call.current_risk}/><Meter name="Peak risk" value={call.peak_risk}/></div>
@@ -195,7 +207,7 @@ export default function Dashboard() {
           {call.evidence.length ? call.evidence.map((s,i) => <blockquote key={i}><span>{label(s.category)} · Turn {s.turn_id}</span>“{s.quote}”</blockquote>)
             : <p>No verified quotes for the latest assessment.</p>}</section>
         <section className="card"><h2>Redacted transcript</h2>
-          {call.turns.map(t => <div className="utterance" key={t.id}><b>{t.role === "user" ? "Caller" : "Screener"}</b><span>{t.text}</span></div>)}
+          {call.turns.map(t => <div className={"utterance " + (t.role === "user" ? "caller" : "screener")} key={t.id}><b>{t.role === "user" ? "Caller" : "Screener"}</b><span>{t.text}</span></div>)}
           {!call.turns.length && <p>Waiting for speech.</p>}</section>
       </section> : <section className="card empty"><h2>No call selected</h2><p>Incoming calls appear here as screening begins.</p></section>}
       </div><div className={notice ? "toast" : ""} role="status">{notice}</div>

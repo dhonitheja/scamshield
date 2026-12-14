@@ -116,3 +116,48 @@ def test_rose_budget_exhausted_and_invalid_duration_refused(monkeypatch):
         assert not (await machine.snapshot("A")).rose_active
 
     asyncio.run(scenario())
+
+
+# Rose keeps a scammer talking: every caller turn gets a Rose reply, the call stays open, and each model call sees
+# Rose's earlier lines (so the prompt's "never reuse a stall" rule has something to check against).
+def test_rose_keeps_caller_engaged_across_turns(monkeypatch):
+    machine = CallStateMachine(FakeRedis())
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://example.test")
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", "secret")
+    monkeypatch.setenv("DASHBOARD_TOKEN", "family")
+    monkeypatch.setenv("ROSE_DURATION_SECONDS", "120")
+    monkeypatch.setattr(CallStateMachine, "from_env", lambda: machine)
+    monkeypatch.setattr(ws_relay, "CONTROL_POLL_SECONDS", 0.02)
+    finish = Mock()
+    monkeypatch.setattr(ws_relay, "update_call", finish)
+    seen = []
+    lines = iter(["Oh my, a gift card?", "Biscuit is on the keyboard, dear.", "Now where were we?"])
+
+    async def classify(turn, turns):
+        return Classification(turn_id=turn, policy_version=POLICY_VERSION, signals=[], uncertainty_note="")
+
+    async def talk(history, *, system):
+        assert system == ws_relay.ROSE_PROMPT
+        seen.append([turn["content"] for turn in history if turn["role"] == "assistant"])
+        yield next(lines)
+
+    monkeypatch.setattr(ws_relay, "classify_turn", classify)
+    monkeypatch.setattr(ws_relay, "stream_reply", talk)
+    header = RequestValidator("secret").compute_signature("wss://example.test/ws/relay", {})
+    with TestClient(app, headers={"Authorization": "Bearer family"}) as client:
+        with client.websocket_connect("/ws/relay", headers={"X-Twilio-Signature": header}) as ws:
+            ws.send_json({"type": "setup", "callSid": "A"})
+            ws.receive_json()
+            turn = client.portal.call(machine.begin_turn, "A")
+            client.portal.call(machine.apply_risk, "A", turn, 80)
+            assert client.post("/api/calls/A/rose", json={"enabled": True}).status_code == 204
+            spoken = []
+            for words in ("Buy gift cards now", "Read me the numbers", "Hurry, the police are coming"):
+                ws.send_json({"type": "prompt", "voicePrompt": words, "last": True})
+                spoken.append(ws.receive_json()["token"])
+                assert ws.receive_json()["last"] is True
+            assert spoken == ["Oh my, a gift card?", "Biscuit is on the keyboard, dear.", "Now where were we?"]
+        assert len(set(spoken)) == 3
+        assert seen[0] == [ws_relay.GREETING]
+        assert seen[2][-2:] == spoken[:2]  # Rose sees what she already said
+        finish.assert_not_called()  # the caller was never hung up on while Rose was active

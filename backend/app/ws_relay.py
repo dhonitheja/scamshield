@@ -53,10 +53,10 @@ DISCONNECT_DELAY_SECONDS = disconnect_delay()
 # Hard bound on close latency: requests' timeout is per connect/read, not total.
 # TWILIO_TIMEOUT_SECONDS (4) only guarantees the abandoned send thread ends (ADR-014).
 ALERT_WAIT_SECONDS = 5
-REPROMPT = "Are you still there? Please tell me the reason for your call."
-FALLBACK = "Could you please repeat the reason for your call?"
-CLARIFY = "How does the resident know you, and how can your request be verified independently?"
-CONTAIN = "I can take a message. Please leave your name and a brief reason for your call."
+REPROMPT = "Hello? Are you still there? Whenever you're ready, tell me what your call is about."
+FALLBACK = "Sorry, I missed that. Could you say it one more time?"
+CLARIFY = "I'm sorry, I can't pass that along just yet. How do you know the resident, and is there another way we could confirm this?"
+CONTAIN = "Thank you. I can't help with that request, and nothing will be done on this call. If you'd like, leave your name and a short message and the family will follow up."
 History = list[dict[str, str]]
 
 
