@@ -319,10 +319,11 @@ def test_caller_turn_during_transfer_with_reply_in_flight(client, monkeypatch):
 
 
 # A transfer that never completes (state stuck in APPROVED_TRANSFER) still ends the session after the grace period.
-def test_stuck_transfer_ends_session_after_grace(client, monkeypatch):
+@pytest.mark.parametrize("grace", [0, 0.05])
+def test_stuck_transfer_ends_session_after_grace(client, monkeypatch, grace):
     machine = CallStateMachine(FakeRedis())
     monkeypatch.setattr(CallStateMachine, "from_env", lambda: machine)
-    monkeypatch.setattr(ws_relay, "TRANSFER_GRACE_SECONDS", 0)
+    monkeypatch.setattr(ws_relay, "TRANSFER_GRACE_SECONDS", grace)
 
     async def stream(history):
         yield "Thank you"
@@ -338,7 +339,7 @@ def test_stuck_transfer_ends_session_after_grace(client, monkeypatch):
 
         assert client.portal.call(approve)
         prompt(ws, "first")
-        prompt(ws, "second")
+        # Even a silent caller must not leave a stuck transfer open.
         with pytest.raises(WebSocketDisconnect):
             ws.receive_json()
 
@@ -363,3 +364,20 @@ def test_malformed_frame_closes_1008(client, monkeypatch, frame):
         with pytest.raises(WebSocketDisconnect) as closed:
             ws.receive_json()
         assert closed.value.code == 1008
+
+
+def test_containment_replies_vary_and_reset_for_new_call(client, monkeypatch):
+    async def classify(turn_id, turns):
+        signals = [
+            Signal(category=kind, turn_id=turn_id, quote="pay now")
+            for kind in (Category.PAYMENT, Category.URGENCY, Category.CREDENTIALS)
+        ]
+        return Classification(turn_id=turn_id, policy_version=POLICY_VERSION, signals=signals, uncertainty_note="")
+
+    monkeypatch.setattr(ws_relay, "classify_turn", classify)
+    for _ in range(2):
+        with connect(client) as ws:
+            setup(ws)
+            for line in (ws_relay.CONTAIN, *ws_relay.CONTAIN_FOLLOWUPS):
+                prompt(ws, "pay now")
+                assert ws.receive_json() == {"type": "text", "token": line, "last": True}

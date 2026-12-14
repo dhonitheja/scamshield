@@ -56,7 +56,12 @@ ALERT_WAIT_SECONDS = 5
 REPROMPT = "Hello? Are you still there? Whenever you're ready, tell me what your call is about."
 FALLBACK = "Sorry, I missed that. Could you say it one more time?"
 CLARIFY = "I'm sorry, I can't pass that along just yet. How do you know the resident, and is there another way we could confirm this?"
-CONTAIN = "Thank you. I can't help with that request, and nothing will be done on this call. If you'd like, leave your name and a short message and the family will follow up."
+CONTAIN = "I can't put this call through. You can leave a brief message, but please leave out private details."
+CONTAIN_FOLLOWUPS = (
+    "I understand. I can't authorize payments or share personal information.",
+    "Any request will need to be checked independently. There's no need to repeat it.",
+    "I can't take further action on this call. Thank you for calling.",
+)
 History = list[dict[str, str]]
 
 
@@ -78,6 +83,7 @@ async def stream_reply(history: History, *, system=SCREENER_PROMPT) -> AsyncIter
 class Conversation:
     history: History = field(default_factory=list)
     playback: dict[str, str] | None = None
+    containment_replies: int = 0
 
     def begin_speech(self) -> None:
         self.playback = {"role": "assistant", "content": ""}
@@ -126,7 +132,11 @@ class Conversation:
         elif snapshot.rose_active:
             await self.answer(ws, context, rose=True)
         elif snapshot.state == CallState.CONTAINMENT:
-            await self.speak(ws, CONTAIN, last=True)
+            # Keep high-risk replies deterministic and never promise a callback.
+            count = self.containment_replies
+            line = CONTAIN if not count else CONTAIN_FOLLOWUPS[(count - 1) % len(CONTAIN_FOLLOWUPS)]
+            await self.speak(ws, line, last=True)
+            self.containment_replies += 1
         elif snapshot.state == CallState.REVIEW:
             await self.speak(ws, CLARIFY, last=True)
         else:
@@ -224,15 +234,24 @@ async def relay(ws: WebSocket) -> None:
         reprompted = False
         transfer_since: float | None = None
         while True:
-            if loop.time() >= control_at or (snapshot.rose_active and time.time() >= snapshot.rose_deadline):
+            transfer_due = transfer_since is not None and loop.time() - transfer_since >= TRANSFER_GRACE_SECONDS
+            if (
+                transfer_due
+                or loop.time() >= control_at
+                or (snapshot.rose_active and time.time() >= snapshot.rose_deadline)
+            ):
                 prior_rose = snapshot.rose_active
                 snapshot = await machine.snapshot(sid)
                 if snapshot.state != CallState.APPROVED_TRANSFER:
                     transfer_since = None  # a later transfer gets its own grace period
+                elif transfer_since is None:
+                    transfer_since = loop.time()
                 if snapshot.relay_id != relay_id or snapshot.state == CallState.MESSAGE_CLOSED:
                     ended = True  # closed elsewhere (hangup_call logs it) or superseded
                     await ws.close()
                     return
+                if transfer_since is not None and loop.time() - transfer_since >= TRANSFER_GRACE_SECONDS:
+                    raise TransferInFlight("Transfer timed out")
                 if snapshot.rose_active and time.time() >= snapshot.rose_deadline:
                     if await end_call(ws, machine, sid, relay_id, alerts, reply, reason="rose_expired"):
                         ended = True  # end_call logged call_closed
@@ -255,6 +274,8 @@ async def relay(ws: WebSocket) -> None:
                 reader = asyncio.create_task(ws.receive_json())
             pending = {reader, reply} if reply else {reader}
             wake = control_at if reply else min(control_at, deadline)
+            if transfer_since is not None:
+                wake = min(wake, transfer_since + TRANSFER_GRACE_SECONDS)
             if snapshot.rose_active:
                 wake = min(wake, loop.time() + max(0, snapshot.rose_deadline - time.time()))
             if disconnect_deadline is not None:
@@ -311,7 +332,7 @@ async def relay(ws: WebSocket) -> None:
                                 # comes from begin_turn's own transaction: re-reading state raced a transfer revert.
                                 if transfer_since is None:
                                     transfer_since = loop.time()
-                                if loop.time() - transfer_since > TRANSFER_GRACE_SECONDS:
+                                if loop.time() - transfer_since >= TRANSFER_GRACE_SECONDS:
                                     raise
                                 continue
                             transfer_since = None
