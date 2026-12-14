@@ -1,8 +1,10 @@
 # ScamShield
 
+[![License MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 [![ci](https://github.com/dhonitheja/scamshield/actions/workflows/ci.yml/badge.svg)](https://github.com/dhonitheja/scamshield/actions/workflows/ci.yml)
 
-ScamShield is an AI call screener that protects a senior from phone scams. It answers every inbound call on a Twilio number, talks to the caller, and only lets the call through when a family caregiver approves it. Scam calls never reach the senior.
+ScamShield is an AI call screener that protects a senior from phone scams. It answers every inbound call on a Twilio number, talks to the caller, and only lets the call through when a family caregiver approves it. Screening can miss scams, so the caregiver should verify unfamiliar requests independently.
 
 It is built on Twilio ConversationRelay, Anthropic Claude, FastAPI, Redis and a Next.js caregiver dashboard.
 
@@ -67,7 +69,7 @@ cd dashboard; npm run dev          # http://localhost:3000, proxies /api to the 
 
 ## Connect Twilio and Claude
 
-1. Expose the backend over HTTPS with `ngrok http 8000`. Put the `https://…` origin (no path) in `PUBLIC_BASE_URL`, then restart uvicorn. Twilio request signatures are checked against this exact origin.
+1. Expose the backend over HTTPS with `ngrok http 8000`. Put the `https://.` origin (no path) in `PUBLIC_BASE_URL`, then restart uvicorn. Twilio request signatures are checked against this exact origin.
 2. In the Twilio console, on your number:
    - **A call comes in:** `POST {PUBLIC_BASE_URL}/twilio/voice`
    - **Call status changes:** `POST {PUBLIC_BASE_URL}/twilio/status`
@@ -95,7 +97,7 @@ Call your Twilio number from a phone that isn't the caregiver's, with the dashbo
 ## Tests
 
 ```powershell
-.venv\Scripts\python -m pytest -q --cov    # 211 backend tests, coverage gate 80% (about 97%)
+.venv\Scripts\python -m pytest -q --cov    # 213 backend tests, coverage gate 80% (about 97%)
 cd dashboard; npm test                     # caregiver-action integration tests (Vitest)
 .venv\Scripts\ruff check .; .venv\Scripts\ruff format --check .; .venv\Scripts\mypy
 ```

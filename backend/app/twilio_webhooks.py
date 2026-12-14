@@ -182,7 +182,9 @@ async def sms(request: Request):
         trusted = False  # Unconfigured channel cannot authenticate the sender: fail closed.
     if not trusted:
         raise HTTPException(403, "Unrecognized caregiver channel")
-    parts = str(fields.get("Body", "")).strip().split()
+    # The alert ends each command with a period; a caregiver copying "HANGUP C159A1DC22." must still work.
+    # Codes are hex and tokens are URL-safe base64, so trailing sentence punctuation is never part of them.
+    parts = str(fields.get("Body", "")).strip().rstrip(".!?,").split()
     command = parts[0].upper() if parts else ""
     response = Response("<Response/>", media_type="application/xml")
     if (command, len(parts)) not in {("HANGUP", 2), ("APPROVE", 3)} or not re.fullmatch("[0-9A-Fa-f]{10}", parts[1]):

@@ -79,6 +79,19 @@ def test_authenticated_hangup_ignores_optouts_and_replay(family):
     update.assert_called_once_with("CA1", status="completed")
 
 
+# E2E finding: the alert reads "Reply HANGUP <code>." and the copied period used to make the command a no-op.
+def test_commands_copied_with_trailing_period_still_work(family):
+    sms, notify, send, update = family
+    notify("CA1", 85)
+    code, _ = commands(send.call_args.args[0])
+    assert sms(f"HANGUP {code}.").status_code == 200
+    update.assert_called_once_with("CA1", status="completed")
+    notify("CA2", 45)
+    code, token = commands(send.call_args.args[0])
+    sms(f"APPROVE {code} {token}.")
+    assert update.call_args.args == ("CA2",) and "twiml" in update.call_args.kwargs
+
+
 def test_approval_call_binding_single_use_and_fixed_destination(family):
     sms, notify, send, update = family
     notify("CA1", 40)
