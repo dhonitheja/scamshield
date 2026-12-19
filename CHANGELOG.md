@@ -7,6 +7,7 @@ All notable changes to ScamShield are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Phase 3 (ADR-021, FR-016): Lookup line type now runs with a 3 s timeout and a 1 h per-number cache (hashed key; failures not cached); tests for every `StirVerstat` value, missing parameter, Lookup timeout/error and cache hit (`tests/test_telephony_signals.py`). Caller-name signal deferred (US-only, paid, needs a comparison target).
 - Phase 2 spike (ADR-020, off unless `COACH_SPIKE=1`): `/twilio/coach` and `/ws/coach` ConversationRelay coach leg that whispers one fixed line and logs only what it hears by count; `scripts/spike_coach_leg.py` (dry run by default). Live proof pending.
 - Phase 1 hardening (ADR-019): `redact()` now masks "double five", "triple zero", "oh", tens/teens words ("twenty one"), slash-, dot- and comma-separated runs and zero-width separators when a run stands for 4+ digits (comma-thousands amounts like `$4,500,000` stay readable). Table-driven tests in `tests/test_redaction.py`.
 - Dashboard `npm run lint` (ESLint, `eslint-config-next`) and `npm run typecheck` (`tsc --noEmit`, `checkJs`); CI runs both, plus `bandit` and a gitleaks secret scan.
