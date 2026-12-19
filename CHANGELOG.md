@@ -7,6 +7,7 @@ All notable changes to ScamShield are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Phase 2 spike (ADR-020, off unless `COACH_SPIKE=1`): `/twilio/coach` and `/ws/coach` ConversationRelay coach leg that whispers one fixed line and logs only what it hears by count; `scripts/spike_coach_leg.py` (dry run by default). Live proof pending.
 - Phase 1 hardening (ADR-019): `redact()` now masks "double five", "triple zero", "oh", tens/teens words ("twenty one"), slash-, dot- and comma-separated runs and zero-width separators when a run stands for 4+ digits (comma-thousands amounts like `$4,500,000` stay readable). Table-driven tests in `tests/test_redaction.py`.
 - Dashboard `npm run lint` (ESLint, `eslint-config-next`) and `npm run typecheck` (`tsc --noEmit`, `checkJs`); CI runs both, plus `bandit` and a gitleaks secret scan.
 - Kinship handshake: a family-emergency signal texts the caregiver `YES <code>` / `IMPOSTOR <code>` (call-bound, single use) and, if a safe word is set, asks the caller to key it on the keypad (`dtmf`, `#` to submit, 2 tries, 45 s timeout). IMPOSTOR +50, failed or unanswered challenge +25, YES plus a correct safe word -40; no SMS reply is unverified, not impostor. A safe word never lowers a peak of 70+.

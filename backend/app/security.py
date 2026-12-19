@@ -89,9 +89,9 @@ async def require_twilio_form(request: Request) -> None:
         raise HTTPException(403, "Invalid Twilio signature")
 
 
-def valid_ws_signature(ws: WebSocket) -> bool:
+def valid_ws_signature(ws: WebSocket, url: str | None = None) -> bool:
     signature = ws.headers.get("x-twilio-signature", "")
-    parts = urlsplit(relay_url())
+    parts = urlsplit(url or relay_url())
     query = ws.scope["query_string"].decode("ascii")
     # Twilio deployments can sign the upgrade URL or the WSS URL, with a trailing slash.
     return any(
