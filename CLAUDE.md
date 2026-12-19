@@ -28,7 +28,7 @@ Env vars: `PUBLIC_BASE_URL` (public HTTPS origin, no path), `TWILIO_AUTH_TOKEN`,
 
 Milestone 3 vars: `TWILIO_ACCOUNT_SID`, `TWILIO_PHONE_NUMBER`, `CAREGIVER_PHONE_NUMBER` (only accepted inbound SMS sender; unset = alerts skipped), `SENIOR_PHONE_NUMBER` (transfer `<Dial>` target), `DASHBOARD_TOKEN` (bearer for `/api/*`; unset = 401, fail-closed), `ROSE_DURATION_SECONDS` (default 120), `DISCONNECT_DELAY_SECONDS` (default 45, valid 5-300; invalid value fails at import), `CALL_STATE_TTL_SECONDS` (default 86400, must be > 600; invalid value fails at import). Dashboard side: `BACKEND_ORIGIN` (`next.config.mjs` rewrites `/api/*` to it, default `http://127.0.0.1:8000`).
 
-Ruff (lint + format, line length 120) and non-strict mypy on `backend/app` are configured in `pyproject.toml`; CI (`.github/workflows/ci.yml`: Python 3.11 + 3.13, coverage, dashboard build) runs them. `.env.example` lists every env var (the app does not load it; `tests/test_env_example.py` keeps it complete). The dashboard (Next.js 16, plain JS) has no lint; its tests run with `npm test` (vitest, jsdom).
+Ruff (lint + format, line length 120) and non-strict mypy on `backend/app` are configured in `pyproject.toml`; CI (`.github/workflows/ci.yml`: Python 3.11 + 3.13, coverage, dashboard build) runs them. `.env.example` lists every env var (the app does not load it; `tests/test_env_example.py` keeps it complete). The dashboard (Next.js 16, plain JS) is checked by `npm run lint` (ESLint) and `npm run typecheck` (`tsc --noEmit`, checkJs, non-strict); its tests run with `npm test` (vitest, jsdom).
 
 ## Architecture
 
@@ -62,9 +62,21 @@ Call flow: Twilio `POST /twilio/voice` → TwiML `<Connect><ConversationRelay ur
 - Recording stays off by default. Redact PII/OTPs before storage, logs, SMS, or SSE.
 - Grandma Rose containment: 2 min by default, 10 min hard max, enforced in code.
 
+## ScamShield 2.0 plan (kinship and telephony built; Whisper, sandbox, liveness not)
+
+`IDEA.md` §0 and §6-11 (revised Dec 18, 2026) are the 2.0 plan; they win over §1-5 where they conflict. Built (Dec 18): kinship handshake, safe word, STIR/Lookup signals, neutral `CONTAIN` line (`state_machine.adjust/record_kinship`, `ws_relay` dtmf, `PUT /api/safeword`, `LOOKUP_ENABLED`). Not built: Guardian Whisper, judge sandbox, liveness phrase, caller-name signal. Do not describe those as built.
+
+- Guardian Whisper: approved calls bridge into a Twilio Conference; an AI coach leg whispers to the senior only; senior presses 9 to hand the caller to a containment agent. Day-1 open question: how the coach leg gets audio in (must be a leg connected to ConversationRelay); fallback by Dec 24.
+- Grandma Rose is demoted to a plain containment agent (neutral, no persona, no message, ends within 60 s). Current Rose code and FR-011 still describe the old behavior.
+- Kinship handshake: SMS YES/IMPOSTOR to the relative, keypad safe word (salted hash, never seen by the LLM or logs), liveness phrase via `secrets`. No reply = unverified, not impostor.
+- New scorer signals (fixed weights, never block alone): STIR/SHAKEN +15, non-fixed VoIP +10, name mismatch +10, IMPOSTOR +50, failed challenge +25, YES+passed -40.
+- Judge sandbox: one call per number per hour, 3 min cap, outbound only to allowlisted numbers.
+- Redaction gaps (spoken digits, slash-separated numbers) closed in Phase 1 (ADR-019).
+- Deadline Jan 25, 2027 5 PM PT; aim Jan 23. Verify all loss statistics and Twilio facts at the source before using them.
+
 ## Status vs spec
 
-Built: webhooks, relay, classifier, state machine, redaction, `dashboard_api.py`, the `dashboard/` app, SMS alerts and inbound commands, transfers, and Rose mode. Known gaps: slash-separated digits, "double five"/tens number words and zero-width separators still bypass `redact()` (runs of 4+ spoken or comma-separated digits are masked; follow-up against ADR-011); a HANGUP code for an already-closed call still sends the Twilio hangup to its own call (ADR-014 recovery path); SMS evidence can carry up to 120 chars of caller text, including fake "Reply APPROVE" wording (no authority, since commands need hashed call-bound codes).
+Built: webhooks, relay, classifier, state machine, redaction, `dashboard_api.py`, the `dashboard/` app, SMS alerts and inbound commands, transfers, and Rose mode. Known gaps: `redact()` masks any run worth 4+ digits (digits, spoken words, "double five", tens words, slash/dot/comma separators, zero-width chars; ADR-019) but not number words like "hundred"/"thousand"; a HANGUP code for an already-closed call still sends the Twilio hangup to its own call (ADR-014 recovery path); SMS evidence can carry up to 120 chars of caller text, including fake "Reply APPROVE" wording (no authority, since commands need hashed call-bound codes).
 
 ## Tests
 

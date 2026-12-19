@@ -126,8 +126,20 @@ docs/                 requirements, architecture, ADRs and API reference
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): components and call flow.
 - [`docs/design/adrs/`](docs/design/adrs/): architecture decision records.
 - [`docs/requirements/`](docs/requirements/): requirements, user stories and the traceability matrix.
-- [`IDEA.md`](IDEA.md): the original project spec.
+- [`IDEA.md`](IDEA.md): the project spec, revised Dec 18, 2026 for ScamShield 2.0.
 - [`CHANGELOG.md`](CHANGELOG.md): release notes, including known gaps.
+
+## Roadmap: ScamShield 2.0 (planned, not built yet)
+
+Phones now screen calls before they ring. 2.0 protects the call after it connects. Details and weights are in [`IDEA.md`](IDEA.md).
+
+- **Built:** kinship handshake (SMS check plus keypad safe word, `PUT /api/safeword`), STIR/SHAKEN and Lookup risk signals, neutral containment line.
+- **Not built yet:** Guardian Whisper, judge sandbox, liveness phrase, caller-name mismatch signal, Rose removal.
+- **Guardian Whisper:** approved calls bridge into a Twilio Conference and ScamShield coaches the senior in their ear when the caller pivots to a scam. The senior presses 9 to leave and the caller goes to a containment agent.
+- **Kinship handshake:** a caller claiming to be family triggers an SMS check to the real relative plus a keypad safe word, so a cloned voice isn't enough.
+- **Telephony signals:** STIR/SHAKEN attestation and Lookup line type feed the existing scorer.
+- **Judge sandbox:** a judge enters their number and plays the senior against a scripted AI scammer.
+- **Grandma Rose is being demoted (containment line done; Rose code still present)** to a plain 60-second containment agent (no persona, no baiting).
 
 ## Status
 

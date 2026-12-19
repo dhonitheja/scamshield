@@ -7,6 +7,17 @@ All notable changes to ScamShield are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Phase 1 hardening (ADR-019): `redact()` now masks "double five", "triple zero", "oh", tens/teens words ("twenty one"), slash-, dot- and comma-separated runs and zero-width separators when a run stands for 4+ digits (comma-thousands amounts like `$4,500,000` stay readable). Table-driven tests in `tests/test_redaction.py`.
+- Dashboard `npm run lint` (ESLint, `eslint-config-next`) and `npm run typecheck` (`tsc --noEmit`, `checkJs`); CI runs both, plus `bandit` and a gitleaks secret scan.
+- Kinship handshake: a family-emergency signal texts the caregiver `YES <code>` / `IMPOSTOR <code>` (call-bound, single use) and, if a safe word is set, asks the caller to key it on the keypad (`dtmf`, `#` to submit, 2 tries, 45 s timeout). IMPOSTOR +50, failed or unanswered challenge +25, YES plus a correct safe word -40; no SMS reply is unverified, not impostor. A safe word never lowers a peak of 70+.
+- `PUT /api/safeword` (6-12 digits). Only a salted PBKDF2 hash is stored; the digits never reach the LLM, logs, transcript or SSE.
+- Telephony signals: failed or missing STIR/SHAKEN attestation +15 (forwarded from `StirVerstat` as a relay custom parameter); non-fixed VoIP +10 when `LOOKUP_ENABLED=1`. They only add to the score.
+- `CallStateMachine.adjust`, a signed score adjustment that revokes a pending approval when risk rises.
+- Tests: `tests/test_kinship_telephony.py` (10).
+
+### Changed
+- The containment line is now a neutral "person unavailable" goodbye with no message offer (Rose demotion, IDEA.md section 6).
+
 - CI `audit` job: `pip-audit` on the pinned `constraints.txt` and `npm audit --omit=dev --audit-level=high` for the dashboard.
 - Dependabot weekly update PRs for pip, npm and GitHub Actions.
 - Backend `Dockerfile` (Python 3.13 slim, non-root, `PORT` env, `HEALTHCHECK` on `/readyz`) and a CI job that builds it.
@@ -77,7 +88,7 @@ First tagged release. Hardening milestone.
 
 ### Known gaps
 
-- Comma/slash-separated digits, spoken-word numbers and zero-width separators still bypass `redact()`.
+- ~~Comma/slash-separated digits, spoken-word numbers and zero-width separators still bypass `redact()`.~~ Closed by ADR-019.
 - A HANGUP code for an already-closed call still sends a Twilio hangup to that call's own SID.
 - SMS evidence can quote up to 120 chars of caller text.
 - uvicorn access logs are plaintext; run with `--no-access-log`.
