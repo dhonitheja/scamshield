@@ -84,6 +84,7 @@ Supply `Authorization: Bearer <DASHBOARD_TOKEN>` on every `/api` request, includ
 | `POST /api/calls/{sid}/transfer` | `{"token":"..."}` | 204 after the Twilio call update. The server supplies the dial destination. 502 if the Twilio update fails (one attempt; the credential is consumed; the call returns to `SCREENING` or `REVIEW`, so the caregiver can request a new token and retry). A missing `SENIOR_PHONE_NUMBER` returns 500. |
 | `POST /api/calls/{sid}/hangup` | `{"token":"..."}` | 204 after closing state and requesting call completion. 502 if the Twilio update fails after two attempts; the state is already closed and the credential consumed. |
 | `POST /api/calls/{sid}/rose` | `{"enabled":true}` or `{"enabled":false}` | 204 after updating the active containment call and publishing its state. |
+| `PUT /api/safeword` | `{"digits":"246810"}` (6-12 digits) | 204 after storing a salted hash; 422 for a bad value (the digits are not echoed). |
 
 Action credentials are call-bound, single-use and short-lived (120 seconds by default). Transfer requires a completed assessment of the latest caller turn and peak risk below 70. A fresh transfer token replaces the previous one. A hangup credential is specific to that action. Rose takes a JSON boolean and requires an active containment relay. Re-enabling it cannot move the deadline past ten minutes from first activation.
 

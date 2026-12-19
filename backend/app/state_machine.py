@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 import random
+import re
 import secrets
 import time
 from dataclasses import asdict, dataclass, field
@@ -39,6 +40,13 @@ class CallSnapshot:
     relay_id: str | None = None
     rose_started_at: float | None = None
     rose_deadline: float | None = None
+    # Call-level score deltas that are not caller quotes (telephony, kinship), keyed by name. Code-set only.
+    adjustments: dict[str, int] = field(default_factory=dict)
+    kin_started: bool = False
+    kin_reply: str | None = None  # "YES" | "IMPOSTOR": first authenticated reply wins
+    kin_challenge: str | None = None  # "pass" | "fail": keypad safe word outcome
+    kin_tries: int = 0
+    kin_deadline: float | None = None  # unanswered keypad challenge fails after this time
 
     @property
     def rose_active(self) -> bool:
@@ -53,6 +61,31 @@ class CallSnapshot:
 
 
 MAX_WATCH_RETRIES = 10
+KIN_WEIGHTS = {"impostor": 50, "challenge_failed": 25, "verified": -40}
+SAFEWORD_TRIES = 2
+SAFEWORD_KEY = "scamshield:safeword"
+SAFEWORD_ITERATIONS = 200_000
+
+
+def total_risk(s) -> int:
+    return max(0, min(100, risk_score(s.evidence) + sum(s.adjustments.values())))
+
+
+def reassess(s, pipe, token_key) -> None:
+    """Re-score after a code-set adjustment. New risk revokes a pending approval, like a classifier result."""
+    current = total_risk(s)
+    increased = current > s.current_risk
+    s.current_risk = current
+    s.peak_risk = max(s.peak_risk, current)
+    if increased or s.state != CallState.AWAITING_APPROVAL:
+        pipe.delete(token_key)
+        s.state = s.risk_state()
+
+
+def safeword_digest(salt: bytes, digits: str) -> str:
+    return hashlib.pbkdf2_hmac("sha256", digits.encode(), salt, SAFEWORD_ITERATIONS).hex()
+
+
 shared_redis: Redis | None = None  # set by main.lifespan; None outside the app (tests, scripts)
 
 
@@ -202,7 +235,7 @@ class CallStateMachine:
                 evidence[kind] = max(evidence.get(kind, 0), signal.turn_id)
             new_risk = any(tid > s.evidence.get(kind, 0) for kind, tid in evidence.items())
             s.evidence = evidence
-            return risk_score(evidence), new_risk
+            return total_risk(s), new_risk
 
         return await self._apply(call_sid, result.turn_id, evaluate)
 
@@ -226,6 +259,95 @@ class CallStateMachine:
             return s
 
         return await self._update(call_sid, apply)
+
+    async def adjust(self, call_sid: str, updates: dict[str, int]) -> CallSnapshot:
+        """Set named signed score adjustments (e.g. STIR/SHAKEN). Callers pass code constants, never model output."""
+        if not updates or any(type(v) is not int or not -100 <= v <= 100 for v in updates.values()):
+            raise ValueError("Expected signed integer adjustments in [-100, 100]")
+
+        def change(s, digest, pipe, key):
+            if s.state != CallState.MESSAGE_CLOSED:
+                s.adjustments.update(updates)
+                reassess(s, pipe, key)
+            return s
+
+        return await self._update(call_sid, change, create=True)
+
+    async def start_kinship(self, call_sid: str, *, challenge_seconds: float | None) -> bool:
+        """Claim the one kinship check per call. A deadline arms the keypad challenge timeout."""
+
+        def start(s, *_):
+            if s.kin_started or s.state == CallState.MESSAGE_CLOSED:
+                return False
+            s.kin_started = True
+            s.kin_deadline = time.time() + challenge_seconds if challenge_seconds else None
+            return True
+
+        return await self._update(call_sid, start)
+
+    async def record_kinship(
+        self, call_sid: str, *, reply: str | None = None, challenge: str | None = None
+    ) -> CallSnapshot:
+        """First reply and first challenge outcome win. No reply means unverified, never impostor."""
+        if reply not in (None, "YES", "IMPOSTOR") or challenge not in (None, "pass", "fail"):
+            raise ValueError("Unknown kinship outcome")
+
+        def record(s, digest, pipe, key):
+            if s.state == CallState.MESSAGE_CLOSED or not s.kin_started:
+                return s
+            s.kin_reply = s.kin_reply or reply
+            s.kin_challenge = s.kin_challenge or challenge
+            for name in KIN_WEIGHTS:
+                s.adjustments.pop("kin_" + name, None)
+            if s.kin_reply == "IMPOSTOR":
+                s.adjustments["kin_impostor"] = KIN_WEIGHTS["impostor"]
+            if s.kin_challenge == "fail":
+                s.adjustments["kin_challenge_failed"] = KIN_WEIGHTS["challenge_failed"]
+            if s.kin_reply == "YES" and s.kin_challenge == "pass":
+                s.adjustments["kin_verified"] = KIN_WEIGHTS["verified"]
+            reassess(s, pipe, key)
+            return s
+
+        return await self._update(call_sid, record)
+
+    async def record_safeword_attempt(self, call_sid: str, ok: bool) -> CallSnapshot:
+        def attempt(s, *_):
+            if s.kin_started and s.kin_challenge is None:
+                s.kin_tries += 1
+            return s.kin_tries
+
+        tries = await self._update(call_sid, attempt)
+        if ok:
+            return await self.record_kinship(call_sid, challenge="pass")
+        if tries >= SAFEWORD_TRIES:
+            return await self.record_kinship(call_sid, challenge="fail")
+        return await self.snapshot(call_sid)
+
+    async def expire_kinship(self, call_sid: str) -> CallSnapshot | None:
+        """Unanswered keypad challenge counts as failed once its deadline passes."""
+        snapshot = await self.snapshot(call_sid)
+        if snapshot.kin_deadline and snapshot.kin_challenge is None and time.time() >= snapshot.kin_deadline:
+            return await self.record_kinship(call_sid, challenge="fail")
+        return None
+
+    async def set_safeword(self, digits: str) -> None:
+        """Family sets a 6-12 digit keypad safe word. Only a salted PBKDF2 hash is stored."""
+        if not isinstance(digits, str) or not re.fullmatch(r"[0-9]{6,12}", digits):
+            raise ValueError("Safe word must be 6-12 digits")
+        salt = secrets.token_bytes(16)
+        digest = await asyncio.to_thread(safeword_digest, salt, digits)
+        await self.redis.hset(SAFEWORD_KEY, mapping={"salt": salt.hex(), "digest": digest})  # type: ignore[misc]  # stubs: Awaitable | int
+
+    async def safeword_configured(self) -> bool:
+        return bool(await self.redis.exists(SAFEWORD_KEY))
+
+    async def check_safeword(self, digits: str) -> bool:
+        stored = await self.redis.hgetall(SAFEWORD_KEY)  # type: ignore[misc]  # stubs: Awaitable | dict
+        if not stored or not isinstance(digits, str) or not re.fullmatch(r"[0-9]{1,12}", digits):
+            return False
+        get = lambda k: (stored.get(k) or stored.get(k.encode())).decode()  # noqa: E731
+        candidate = await asyncio.to_thread(safeword_digest, bytes.fromhex(get("salt")), digits)
+        return hmac.compare_digest(candidate, get("digest"))
 
     async def issue_approval(self, call_sid: str) -> str:
         """Issue the bearer secret for delivery via the trusted caregiver channel."""

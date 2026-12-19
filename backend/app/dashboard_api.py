@@ -120,3 +120,17 @@ async def rose(sid: str, body: RoseRequest, machine=Depends(get_machine)):
         snapshot = await machine.set_rose(sid, enabled=body.enabled)
         await publish_call(machine, sid, snapshot)
     return Response(status_code=204)
+
+
+class SafewordRequest(BaseModel):
+    digits: str
+
+
+@router.put("/safeword", status_code=204)
+async def safeword(body: SafewordRequest, machine=Depends(get_machine)):
+    """Family keypad safe word. Validated by hand: a pydantic 422 would echo the digits back."""
+    try:
+        await machine.set_safeword(body.digits)
+    except ValueError:
+        raise HTTPException(422, "Safe word must be 6-12 digits") from None
+    return Response(status_code=204)

@@ -16,7 +16,14 @@ from .classifier import anthropic_client, classify_turn, verify
 from .events import publish_call
 from .logging_setup import call_ref
 from .personas import GREETING, ROSE_PROMPT, SCREENER_PROMPT
-from .twilio_webhooks import notify_risk, twilio_call, update_call
+from .twilio_webhooks import (
+    lookup_line_type,
+    notify_risk,
+    start_kinship_check,
+    stir_adjustment,
+    twilio_call,
+    update_call,
+)
 from .security import redact, valid_ws_signature
 from .state_machine import CallState, CallStateMachine, TransferInFlight
 
@@ -56,7 +63,8 @@ ALERT_WAIT_SECONDS = 5
 REPROMPT = "Hello? Are you still there? Whenever you're ready, tell me what your call is about."
 FALLBACK = "Sorry, I missed that. Could you say it one more time?"
 CLARIFY = "I'm sorry, I can't pass that along just yet. How do you know the resident, and is there another way we could confirm this?"
-CONTAIN = "Thank you. I can't help with that request, and nothing will be done on this call. If you'd like, leave your name and a short message and the family will follow up."
+CONTAIN = "I'm sorry, the person you're trying to reach isn't available right now. Goodbye."
+SAFEWORD = "To confirm who you are, please type the family safe word on your keypad, then press pound."
 History = list[dict[str, str]]
 
 
@@ -78,6 +86,7 @@ async def stream_reply(history: History, *, system=SCREENER_PROMPT) -> AsyncIter
 class Conversation:
     history: History = field(default_factory=list)
     playback: dict[str, str] | None = None
+    safeword_asked: bool = False
 
     def begin_speech(self) -> None:
         self.playback = {"role": "assistant", "content": ""}
@@ -127,6 +136,9 @@ class Conversation:
             await self.answer(ws, context, rose=True)
         elif snapshot.state == CallState.CONTAINMENT:
             await self.speak(ws, CONTAIN, last=True)
+        elif snapshot.kin_deadline and snapshot.kin_challenge is None and not self.safeword_asked:
+            self.safeword_asked = True  # fixed line: the digits are never spoken to or seen by the model
+            await self.speak(ws, SAFEWORD, last=True)
         elif snapshot.state == CallState.REVIEW:
             await self.speak(ws, CLARIFY, last=True)
         else:
@@ -140,6 +152,43 @@ async def deliver_alert(machine, sid, snapshot, signals):
         log.error("event=alert_failed error_class=%s", type(exc).__name__)
 
 
+def track(alerts, coro):
+    task = asyncio.create_task(coro)
+    alerts.add(task)
+    task.add_done_callback(alerts.discard)
+
+
+async def kinship_check(machine, sid):
+    try:
+        await start_kinship_check(machine, sid)
+    except Exception as exc:
+        log.error("event=kinship_failed error_class=%s", type(exc).__name__)
+
+
+async def telephony_signals(machine, sid, stir, caller, alerts):
+    """STIR/SHAKEN and Lookup add to the score and never block a call by themselves."""
+    try:
+        updates = {"stir": stir_adjustment(stir)} if stir_adjustment(stir) else {}
+        if os.getenv("LOOKUP_ENABLED") == "1" and isinstance(caller, str) and caller.startswith("+"):
+            try:
+                if await twilio_call(lookup_line_type, caller) == "nonFixedVoip":
+                    updates["voip"] = 10
+            except Exception:
+                pass  # twilio_call already logged the error class; Lookup is best effort
+        if updates:
+            snapshot = await machine.adjust(sid, updates)
+            await publish_call(machine, sid, snapshot)
+            track(alerts, deliver_alert(machine, sid, snapshot, []))
+    except Exception as exc:
+        log.warning("event=telephony_failed error_class=%s", type(exc).__name__)
+
+
+async def safeword_attempt(machine, sid, digits, alerts):
+    snapshot = await machine.record_safeword_attempt(sid, await machine.check_safeword(digits))
+    await publish_call(machine, sid, snapshot)
+    track(alerts, deliver_alert(machine, sid, snapshot, []))
+
+
 async def assess(machine, sid, turn_id, turns, alerts):
     try:
         async with asyncio.timeout(RESPONSE_SECONDS):
@@ -148,9 +197,9 @@ async def assess(machine, sid, turn_id, turns, alerts):
             snapshot = await machine.apply_classification(sid, verified, turns)
             if snapshot is not None:
                 await publish_call(machine, sid, snapshot, evidence=verified.signals)
-                alert = asyncio.create_task(deliver_alert(machine, sid, snapshot, verified.signals))
-                alerts.add(alert)
-                alert.add_done_callback(alerts.discard)
+                track(alerts, deliver_alert(machine, sid, snapshot, verified.signals))
+                if "family_emergency" in snapshot.evidence and snapshot.peak_risk < 70:
+                    track(alerts, kinship_check(machine, sid))
             return snapshot
     except Exception as exc:
         log.warning("event=assessment_failed call_ref=%s error_class=%s", call_ref(sid), type(exc).__name__)
@@ -215,6 +264,10 @@ async def relay(ws: WebSocket) -> None:
         snapshot = await machine.attach(sid, relay_id)
         attached = True
         log.info("event=call_attached call_ref=%s", call_ref(sid))
+        params = setup.get("customParameters")
+        stir = params.get("stir", "") if isinstance(params, dict) else ""
+        track(alerts, telephony_signals(machine, sid, stir if isinstance(stir, str) else "", setup.get("from"), alerts))
+        dtmf = ""
         session.begin_speech()
         await session.speak(ws, GREETING, last=True)
         await publish_call(machine, sid, snapshot, transcript={"role": "assistant", "text": GREETING})
@@ -229,6 +282,9 @@ async def relay(ws: WebSocket) -> None:
                 snapshot = await machine.snapshot(sid)
                 if snapshot.state != CallState.APPROVED_TRANSFER:
                     transfer_since = None  # a later transfer gets its own grace period
+                if snapshot.kin_deadline and snapshot.kin_challenge is None and time.time() >= snapshot.kin_deadline:
+                    snapshot = await machine.expire_kinship(sid) or snapshot
+                    track(alerts, deliver_alert(machine, sid, snapshot, []))
                 if snapshot.relay_id != relay_id or snapshot.state == CallState.MESSAGE_CLOSED:
                     ended = True  # closed elsewhere (hangup_call logs it) or superseded
                     await ws.close()
@@ -289,6 +345,16 @@ async def relay(ws: WebSocket) -> None:
                     reply = None
                     session.interrupt(spoken[:MAX_PROMPT_CHARS])
                     deadline = loop.time() + SILENCE_SECONDS
+                    continue
+                if kind == "dtmf":
+                    digit = msg.get("digit")
+                    if digit == "#":  # submit; digits live only in this local, never logged or published
+                        attempt, dtmf = dtmf, ""
+                        snapshot = await machine.snapshot(sid)  # fresh: the polled copy can lag the first digit
+                        if snapshot.kin_started and snapshot.kin_challenge is None and attempt:
+                            track(alerts, safeword_attempt(machine, sid, attempt, alerts))
+                    elif isinstance(digit, str) and len(digit) == 1 and digit in "0123456789":
+                        dtmf = (dtmf + digit)[-12:]
                     continue
                 if kind in ("error", "setup"):
                     await ws.close(code=1011 if kind == "error" else 1008)

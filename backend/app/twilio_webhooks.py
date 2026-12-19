@@ -30,11 +30,19 @@ class TwilioCallError(Exception):
     """Twilio REST call failed after all attempts; message carries no call data."""
 
 
+STIR_RE = re.compile(r"[A-Za-z0-9-]{1,40}")
+KIN_CHALLENGE_SECONDS = 45
+
+
 @router.post("/voice")
-async def voice() -> Response:
+async def voice(request: Request) -> Response:
+    fields = await request.form()  # cached; require_twilio_form already verified the signature
     twiml = ET.Element("Response")
     connect = ET.SubElement(twiml, "Connect")
-    ET.SubElement(connect, "ConversationRelay", url=relay_url(), interruptible="speech")
+    relay = ET.SubElement(connect, "ConversationRelay", url=relay_url(), interruptible="speech")
+    stir = str(fields.get("StirVerstat", ""))
+    if STIR_RE.fullmatch(stir):  # forwarded to the relay setup message as customParameters
+        ET.SubElement(relay, "Parameter", name="stir", value=stir)
     return Response(ET.tostring(twiml, encoding="utf-8"), media_type="application/xml")
 
 
@@ -75,6 +83,11 @@ def send_sms(body):
     client().messages.create(from_=phone("TWILIO_PHONE_NUMBER"), to=phone("CAREGIVER_PHONE_NUMBER"), body=body)
 
 
+def lookup_line_type(number):
+    result = client().lookups.v2.phone_numbers(number).fetch(fields="line_type_intelligence")
+    return (result.line_type_intelligence or {}).get("type")
+
+
 def update_call(sid, **changes):
     client().calls(sid).update(**changes)
 
@@ -103,6 +116,14 @@ def code_key(code):
     return "scamshield:sms:" + hashlib.sha256(code.encode()).hexdigest()
 
 
+async def issue_code(machine, sid):
+    """Independent expiring, call-bound command code for one alert."""
+    while True:
+        code = secrets.token_hex(5).upper()
+        if await machine.redis.set(code_key(code), sid, nx=True, ex=machine.token_ttl):
+            return code
+
+
 async def notify_risk(machine, sid, snapshot, signals):
     if snapshot.peak_risk >= 70:
         band = "Urgent"
@@ -116,11 +137,7 @@ async def notify_risk(machine, sid, snapshot, signals):
         return
 
     try:
-        # Each delivered alert gets an independent expiring, call-bound command code.
-        while True:
-            code = secrets.token_hex(5).upper()
-            if await machine.redis.set(code_key(code), sid, nx=True, ex=machine.token_ttl):
-                break
+        code = await issue_code(machine, sid)
         body = f"{band}: risk {snapshot.current_risk}, peak {snapshot.peak_risk}."
         if signals:
             signal = signals[-1]
@@ -142,6 +159,23 @@ async def notify_risk(machine, sid, snapshot, signals):
         except Exception as exc:
             log.error("event=alert_release_failed error_class=%s", type(exc).__name__)
         raise
+
+
+def stir_adjustment(stir):
+    """Failed or missing attestation adds risk. Passed or unreported adds nothing; never blocks alone."""
+    return 15 if stir and (stir.startswith("TN-Validation-Failed") or stir == "No-TN-Validation") else 0
+
+
+async def start_kinship_check(machine, sid):
+    """Text the registered relative while the call is live. A cloned voice cannot answer this out of band."""
+    if not os.getenv("CAREGIVER_PHONE_NUMBER"):
+        return
+    configured = await machine.safeword_configured()
+    if not await machine.start_kinship(sid, challenge_seconds=KIN_CHALLENGE_SECONDS if configured else None):
+        return
+    code = await issue_code(machine, sid)
+    body = f"ScamShield: a caller on your loved one's line says they are family. Is that you? Reply YES {code} or IMPOSTOR {code}."
+    await twilio_call(send_sms, body)
 
 
 async def transfer_call(machine, sid, token):
@@ -187,18 +221,23 @@ async def sms(request: Request):
     parts = str(fields.get("Body", "")).strip().rstrip(".!?,").split()
     command = parts[0].upper() if parts else ""
     response = Response("<Response/>", media_type="application/xml")
-    if (command, len(parts)) not in {("HANGUP", 2), ("APPROVE", 3)} or not re.fullmatch("[0-9A-Fa-f]{10}", parts[1]):
+    allowed = {("HANGUP", 2), ("APPROVE", 3), ("YES", 2), ("IMPOSTOR", 2)}
+    if (command, len(parts)) not in allowed or not re.fullmatch("[0-9A-Fa-f]{10}", parts[1]):
         return response
     key = code_key(parts[1].upper())
     machine = CallStateMachine.from_env()
     try:
-        raw = await (machine.redis.getdel(key) if command == "HANGUP" else machine.redis.get(key))
+        raw = await (machine.redis.get(key) if command == "APPROVE" else machine.redis.getdel(key))
         if raw is not None:
             sid = raw.decode() if isinstance(raw, bytes) else raw
             if command == "HANGUP":
                 await hangup_call(machine, sid)
-            else:
+            elif command == "APPROVE":
                 await transfer_call(machine, sid, parts[2])
+            else:
+                snapshot = await machine.record_kinship(sid, reply=command)
+                await publish_call(machine, sid, snapshot)
+                await notify_risk(machine, sid, snapshot, [])
     except (KeyError, ValueError, RuntimeError, TwilioCallError, StateContention):
         # Expired/stale/replayed command, missing SENIOR_PHONE_NUMBER, or Twilio failure
         # (code/token already consumed): uniform empty TwiML.
