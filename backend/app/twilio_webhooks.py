@@ -88,6 +88,23 @@ def lookup_line_type(number):
     return (result.line_type_intelligence or {}).get("type")
 
 
+LOOKUP_TIMEOUT_SECONDS = 3
+LOOKUP_CACHE_SECONDS = 3600
+
+
+async def line_type_for(machine, number):
+    """Lookup line type, bounded and cached per number. The key is a hash, so no number sits in Redis."""
+    key = "scamshield:lookup:" + hashlib.sha256(number.encode()).hexdigest()
+    cached = await machine.redis.get(key)
+    if cached:
+        return cached.decode() if isinstance(cached, bytes) else cached
+    async with asyncio.timeout(LOOKUP_TIMEOUT_SECONDS):
+        kind = await twilio_call(lookup_line_type, number)
+    if kind:  # failures and timeouts are not cached, so a later call retries
+        await machine.redis.set(key, kind, ex=LOOKUP_CACHE_SECONDS)
+    return kind
+
+
 def update_call(sid, **changes):
     client().calls(sid).update(**changes)
 

@@ -17,7 +17,7 @@ from .events import publish_call
 from .logging_setup import call_ref
 from .personas import GREETING, ROSE_PROMPT, SCREENER_PROMPT
 from .twilio_webhooks import (
-    lookup_line_type,
+    line_type_for,
     notify_risk,
     start_kinship_check,
     stir_adjustment,
@@ -171,7 +171,7 @@ async def telephony_signals(machine, sid, stir, caller, alerts):
         updates = {"stir": stir_adjustment(stir)} if stir_adjustment(stir) else {}
         if os.getenv("LOOKUP_ENABLED") == "1" and isinstance(caller, str) and caller.startswith("+"):
             try:
-                if await twilio_call(lookup_line_type, caller) == "nonFixedVoip":
+                if await line_type_for(machine, caller) == "nonFixedVoip":
                     updates["voip"] = 10
             except Exception:
                 pass  # twilio_call already logged the error class; Lookup is best effort
