@@ -59,7 +59,7 @@ export default function Dashboard() {
   const [selected, select] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
-  const operation = useRef(null);
+  const operation = useRef(/** @type {AbortController | null} */ (null));
   const call = calls[selected];
   const records = Object.values(calls).reverse();
   const active = records.filter(item => !terminal(item)).length;
@@ -158,7 +158,7 @@ export default function Dashboard() {
       <form onSubmit={e => {
         e.preventDefault();
         const value = new FormData(e.currentTarget).get("token");
-        if (value) { setConnection("Connecting"); setNotice(""); setToken(value); }
+        if (value) { setConnection("Connecting"); setNotice(""); setToken(String(value)); }
       }}>
         <label htmlFor="token">Caregiver access token</label>
         <input id="token" type="password" name="token" autoComplete="current-password" required/>
