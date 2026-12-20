@@ -29,6 +29,7 @@ All notable changes to ScamShield are documented here. The format follows
 - Tests: `tests/test_kinship_telephony.py` (10).
 
 ### Changed
+- Fix (FR-017.1): a Review-band call that the Review SMS had moved to AWAITING_APPROVAL fell through to the open Claude screener, so the liveness phrase could be skipped and `CLARIFY` stopped. `ws_relay.in_review` now treats AWAITING_APPROVAL at risk 40+ as Review; a low-risk call awaiting dashboard approval keeps the screener. Tests in `tests/test_liveness.py`.
 - Fix: `/twilio/voice` now sets `dtmfDetection="true"` on ConversationRelay; without it the keypad safe-word challenge received no digits in live calls.
 - Grandma Rose retired: containment now uses a neutral automated-assistant prompt (no persona, no baiting) and a 60 s hard cap (was 120 s default, 600 s max). Dashboard says "containment agent".
 - The containment line is now a neutral "person unavailable" goodbye with no message offer (Rose demotion, IDEA.md section 6).

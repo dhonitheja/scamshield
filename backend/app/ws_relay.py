@@ -178,13 +178,22 @@ class Conversation:
         elif snapshot.kin_deadline and snapshot.kin_challenge is None and not self.safeword_asked:
             self.safeword_asked = True  # fixed line: the digits are never spoken to or seen by the model
             await self.speak(ws, SAFEWORD, last=True)
-        elif snapshot.state == CallState.REVIEW and self.live_phrase is None and LIVENESS:
+        elif in_review(snapshot) and self.live_phrase is None and LIVENESS:
             self.live_phrase, self.live_asked_at = new_phrase(), time.monotonic()
             await self.speak(ws, f"Before I go on, please repeat these words: {self.live_phrase}.", last=True)
-        elif snapshot.state == CallState.REVIEW:
+        elif in_review(snapshot):
             await self.speak(ws, CLARIFY, last=True)
         else:
             await self.answer(ws, context)
+
+
+def in_review(snapshot) -> bool:
+    """Review band. The Review SMS issues an approval token, which moves the call to AWAITING_APPROVAL; risk 40+
+    still means fixed lines and the liveness phrase, not the open screener. A low-risk call the caregiver is
+    approving from the dashboard keeps normal screener replies."""
+    return snapshot.state == CallState.REVIEW or (
+        snapshot.state == CallState.AWAITING_APPROVAL and snapshot.current_risk >= 40
+    )
 
 
 async def deliver_alert(machine, sid, snapshot, signals):
