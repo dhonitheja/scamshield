@@ -46,6 +46,28 @@ const json = (status, data) => new Response(data ? JSON.stringify(data) : null, 
 const button = name => screen.getByRole("button", { name });
 const toast = () => screen.getAllByRole("status").at(-1).textContent;
 
+test("safe word is sent once with the bearer token and cleared from the form", async () => {
+  routes.safeword = body => { expect(body).toEqual({ digits: "246810" }); return json(204); };
+  await signIn();
+  await screen.findByText("Live");
+  const field = screen.getByLabelText(/new safe word/i);
+  fireEvent.change(field, { target: { value: "246810" } });
+  fireEvent.click(button("Save safe word"));
+  await waitFor(() => expect(toast()).toBe("Safe word saved."));
+  expect(field.value).toBe("");
+  expect(requests.find(r => r.url === "/api/safeword").auth).toBe("Bearer good");
+  expect(document.body.textContent).not.toContain("246810");
+});
+
+test("rejected safe word shows the rule, not the digits", async () => {
+  routes.safeword = () => json(422);
+  await signIn();
+  await screen.findByText("Live");
+  fireEvent.change(screen.getByLabelText(/new safe word/i), { target: { value: "1234567" } });
+  fireEvent.click(button("Save safe word"));
+  await waitFor(() => expect(toast()).toBe("The safe word must be 6 to 12 digits."));
+});
+
 test("rejected access token signs out with a message", async () => {
   await signIn("bad");
   await screen.findByText("The caregiver access token was rejected.");
@@ -98,11 +120,11 @@ test("high-risk call: transfer disabled, Rose and the auto-disconnect notice sho
   await liveCall({ current_risk: 85, peak_risk: 85, state: "CONTAINMENT" });
   expect(button("Approve transfer").disabled).toBe(true);
   expect(screen.getByRole("note").textContent).toMatch(/ends automatically after about 45 seconds/);
-  fireEvent.click(button("Start Rose mode"));
-  await waitFor(() => expect(toast()).toBe("Rose mode enabled."));
+  fireEvent.click(button("Start containment agent"));
+  await waitFor(() => expect(toast()).toBe("Containment agent started."));
   await act(async () => push({ current_risk: 85, peak_risk: 85, state: "CONTAINMENT", rose_active: true }));
-  expect(button("Stop Rose mode")).toBeTruthy();
-  expect(screen.getByRole("note").textContent).toMatch(/Rose mode is on/);
+  expect(button("Stop containment agent")).toBeTruthy();
+  expect(screen.getByRole("note").textContent).toMatch(/containment agent is on/);
 });
 
 test("hangup confirms and a 401 during an action signs out", async () => {
@@ -115,4 +137,22 @@ test("hangup confirms and a 401 during an action signs out", async () => {
   fireEvent.click(button("Hang up"));
   await screen.findByText("Sign in again to control this call.");
   expect(screen.getByLabelText("Caregiver access token")).toBeTruthy();
+});
+
+test("bridged call offers Contain, which redeems its own single-use credential", async () => {
+  routes.token = () => json(200, { token: "c1" });
+  routes.contain = () => json(204);
+  await liveCall({ state: "APPROVED_TRANSFER" });
+  expect(button("Approve transfer").closest("fieldset").disabled).toBe(true);
+  fireEvent.click(button("Contain"));
+  await waitFor(() => expect(toast()).toBe("Caller moved to the containment agent."));
+  expect(requests.filter(r => r.url.startsWith("/api/calls/")).map(r => [r.url, r.body])).toEqual([
+    [`/api/calls/${SID}/token`, { action: "contain" }],
+    [`/api/calls/${SID}/contain`, { token: "c1" }],
+  ]);
+});
+
+test("Contain is only offered while the call is bridged", async () => {
+  await liveCall({ state: "SCREENING" });
+  expect(screen.queryByRole("button", { name: "Contain" })).toBeNull();
 });

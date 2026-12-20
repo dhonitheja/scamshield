@@ -190,10 +190,10 @@ def test_rose_toggle_at_last_second_cannot_extend_live_call(system, monkeypatch)
     async def enable():
         machine = system.machine
         await machine.apply_risk(SID, await machine.begin_turn(SID), 75)
-        assert (await machine.set_rose(SID, enabled=True)).rose_deadline == 1600
-        now[0] += 599
+        assert (await machine.set_rose(SID, enabled=True)).rose_deadline == 1060
+        now[0] += 59
         await machine.set_rose(SID, enabled=False)
-        assert (await machine.set_rose(SID, enabled=True)).rose_deadline == 1600
+        assert (await machine.set_rose(SID, enabled=True)).rose_deadline == 1060
 
     with connect(system.client) as ws:
         setup(ws, SID)

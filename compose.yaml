@@ -9,3 +9,21 @@ services:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       retries: 5
+  # Whole stack: `docker compose up --build` (reads .env; see .env.example). Loopback ports only.
+  backend:
+    build: .
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      # The port is published on host loopback only, so only a local reverse proxy reaches it. Trusting its
+      # X-Forwarded-For gives the rate limiter the real client instead of one shared proxy address.
+      FORWARDED_ALLOW_IPS: "*"
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      redis: { condition: service_healthy }
+  dashboard:
+    build:
+      context: ./dashboard
+      args: { BACKEND_ORIGIN: "http://backend:8000" }
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: [backend]

@@ -19,6 +19,7 @@ python -m pytest -q --cov                             # coverage gate 80% on bac
 python -m pytest tests/test_state_machine.py -q       # one file
 python -m pytest tests/test_ws_relay.py -k interrupt  # one test by name
 docker compose up -d redis                            # local Redis 7.4 (compose.yaml, loopback, no persistence)
+docker compose up --build                             # whole stack: redis + backend :8000 + dashboard :3000 (reads .env)
 docker build -t scamshield-backend .                # backend image (non-root, PORT env, HEALTHCHECK on /readyz)
 python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --no-access-log --env-file .env   # access logs are plaintext and include /api/calls/{sid}
 cd dashboard; npm install; npm run dev    # also: npm run build / npm start (port 3000) / npm test (vitest)
@@ -26,9 +27,9 @@ cd dashboard; npm install; npm run dev    # also: npm run build / npm start (por
 
 Env vars: `PUBLIC_BASE_URL` (public HTTPS origin, no path), `TWILIO_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, optional `ANTHROPIC_CLASSIFIER_MODEL` (falls back to `ANTHROPIC_MODEL`), `REDIS_URL` (default `redis://localhost:6379/0`).
 
-Milestone 3 vars: `TWILIO_ACCOUNT_SID`, `TWILIO_PHONE_NUMBER`, `CAREGIVER_PHONE_NUMBER` (only accepted inbound SMS sender; unset = alerts skipped), `SENIOR_PHONE_NUMBER` (transfer `<Dial>` target), `DASHBOARD_TOKEN` (bearer for `/api/*`; unset = 401, fail-closed), `ROSE_DURATION_SECONDS` (default 120), `DISCONNECT_DELAY_SECONDS` (default 45, valid 5-300; invalid value fails at import), `CALL_STATE_TTL_SECONDS` (default 86400, must be > 600; invalid value fails at import). Dashboard side: `BACKEND_ORIGIN` (`next.config.mjs` rewrites `/api/*` to it, default `http://127.0.0.1:8000`).
+Milestone 3 vars: `TWILIO_ACCOUNT_SID`, `TWILIO_PHONE_NUMBER`, `CAREGIVER_PHONE_NUMBER` (only accepted inbound SMS sender; unset = alerts skipped), `SENIOR_PHONE_NUMBER` (transfer `<Dial>` target), `DASHBOARD_TOKEN` (bearer for `/api/*`; unset = 401, fail-closed), `ROSE_DURATION_SECONDS` (default 60, hard cap), `DISCONNECT_DELAY_SECONDS` (default 45, valid 5-300; invalid value fails at import), `CALL_STATE_TTL_SECONDS` (default 86400, must be > 600; invalid value fails at import). Dashboard side: `BACKEND_ORIGIN` (`next.config.mjs` rewrites `/api/*` to it, default `http://127.0.0.1:8000`).
 
-Ruff (lint + format, line length 120) and non-strict mypy on `backend/app` are configured in `pyproject.toml`; CI (`.github/workflows/ci.yml`: Python 3.11 + 3.13, coverage, dashboard build) runs them. `.env.example` lists every env var (the app does not load it; `tests/test_env_example.py` keeps it complete). The dashboard (Next.js 16, plain JS) has no lint; its tests run with `npm test` (vitest, jsdom).
+Ruff (lint + format, line length 120) and non-strict mypy on `backend/app` are configured in `pyproject.toml`; CI (`.github/workflows/ci.yml`: Python 3.11 + 3.13, coverage, dashboard build) runs them. `.env.example` lists every env var (the app does not load it; `tests/test_env_example.py` keeps it complete). The dashboard (Next.js 16, plain JS) is checked by `npm run lint` (ESLint) and `npm run typecheck` (`tsc --noEmit`, checkJs, non-strict); its tests run with `npm test` (vitest, jsdom).
 
 ## Architecture
 
@@ -60,15 +61,27 @@ Call flow: Twilio `POST /twilio/voice` → TwiML `<Connect><ConversationRelay ur
 - Every transfer needs an authenticated, single-use, short-lived caregiver token bound to the `callSid`, even for allowlisted numbers.
 - SMS termination keyword is `HANGUP <call-code>`. Never use `END`/`STOP`/`CANCEL`, because those are carrier opt-out words.
 - Recording stays off by default. Redact PII/OTPs before storage, logs, SMS, or SSE.
-- Grandma Rose containment: 2 min by default, 10 min hard max, enforced in code.
+- Containment agent (the old Grandma Rose, retired in ADR-022): neutral, no persona, 60 s hard max, enforced in code.
+
+## ScamShield 2.0 plan (kinship, telephony, liveness, sandbox built; Whisper partial)
+
+`IDEA.md` §0 and §6-11 (revised Dec 18, 2026) are the 2.0 plan; they win over §1-5 where they conflict. Built (Dec 18): kinship handshake, safe word, STIR/Lookup signals, neutral `CONTAIN` line (`state_machine.adjust/record_kinship`, `ws_relay` dtmf, `PUT /api/safeword`, `LOOKUP_ENABLED`). Built Dec 19: liveness phrase (`ws_relay.new_phrase`/`liveness_passed`, off in tests via `tests/conftest.py`), dashboard safe-word form, whisper policy, press-9 handler. Judge sandbox built (`sandbox.py`, ADR-025; off unless `SANDBOX_ENABLED=1`, operator allowlist `SANDBOX_ALLOWLIST`). Whisper bridge built Dec 19 behind `WHISPER_BRIDGE=1` (`whisper_bridge.py`, ADR-027) but NOT proven live: the ADR-020 coach-leg spike is still owed; describe it as built-unproven. Caller-name signal built Dec 20 (`ws_relay.claimed_name`/`name_signal`, `twilio_webhooks.caller_name_digests`; FR-016.4, needs `LOOKUP_ENABLED=1`). Fallback B built Dec 20 (ADR-020): `SENIOR_TRANSFER_SMS=1` senior text on cold transfer, dashboard Contain (`POST /api/calls/{sid}/contain`) → `twilio_webhooks.contain_bridged`.
+
+- Guardian Whisper: approved calls bridge into a Twilio Conference; an AI coach leg whispers to the senior only; senior presses 9 to hand the caller to a containment agent. Day-1 open question: how the coach leg gets audio in (must be a leg connected to ConversationRelay); fallback by Dec 24.
+- Grandma Rose is retired (ADR-022): the containment agent is neutral, has no persona, and ends within 60 s (`CONTAINMENT_MAX_SECONDS`). Internal `rose_*` names remain; the whisper policy is built (`whisper.py`), the bridge and press-9 are built behind `WHISPER_BRIDGE=1` but unproven live (ADR-027).
+- Kinship handshake: SMS YES/IMPOSTOR to the relative, keypad safe word (salted hash, never seen by the LLM or logs), liveness phrase via `secrets`. No reply = unverified, not impostor.
+- New scorer signals (fixed weights, never block alone): STIR/SHAKEN +15, non-fixed VoIP +10, name mismatch +10, IMPOSTOR +50, failed challenge +25, YES+passed -40.
+- Judge sandbox: one call per number per hour, 3 min cap, outbound only to allowlisted numbers.
+- Redaction gaps (spoken digits, slash-separated numbers) closed in Phase 1 (ADR-019).
+- Deadline Jan 25, 2027 5 PM PT; aim Jan 23. Verify all loss statistics and Twilio facts at the source before using them.
 
 ## Status vs spec
 
-Built: webhooks, relay, classifier, state machine, redaction, `dashboard_api.py`, the `dashboard/` app, SMS alerts and inbound commands, transfers, and Rose mode. Known gaps: slash-separated digits, "double five"/tens number words and zero-width separators still bypass `redact()` (runs of 4+ spoken or comma-separated digits are masked; follow-up against ADR-011); a HANGUP code for an already-closed call still sends the Twilio hangup to its own call (ADR-014 recovery path); SMS evidence can carry up to 120 chars of caller text, including fake "Reply APPROVE" wording (no authority, since commands need hashed call-bound codes).
+Built: webhooks, relay, classifier, state machine, redaction, `dashboard_api.py`, the `dashboard/` app, SMS alerts and inbound commands, transfers, and Rose mode. Known gaps: `redact()` masks any run worth 4+ digits (digits, spoken words, "double five", tens words, slash/dot/comma separators, zero-width chars; ADR-019) but not number words like "hundred"/"thousand"; a HANGUP code for an already-closed call still sends the Twilio hangup to its own call (ADR-014 recovery path); SMS evidence can carry up to 120 chars of caller text, including fake "Reply APPROVE" wording (no authority, since commands need hashed call-bound codes).
 
 ## Tests
 
-Files: `test_resource_bounds`, `test_twilio_failures`, `test_status_callback`, `test_disconnect`, `test_classifier`, `test_state_machine`, `test_ws_relay`, `test_twilio_webhooks`, `test_dashboard_api`, `test_rose_mode`, `test_adversarial`, `test_observability`, `test_env_example`. The full suite is currently 213 passing (`test_disconnect` covers FR-015 auto-disconnect; `test_ws_relay` covers the transfer window; `test_twilio_failures` covers the transfer revert), plus 8 dashboard tests (`dashboard/tests/caregiver-actions.test.jsx`, `next-config.test.js`; `cd dashboard; npm test`, run in CI). The backend suite against a real Redis is not in CI. Requirements (FR/NFR/US, traceability matrix) live in `docs/requirements/`.
+Files: `test_resource_bounds`, `test_twilio_failures`, `test_status_callback`, `test_disconnect`, `test_classifier`, `test_state_machine`, `test_ws_relay`, `test_twilio_webhooks`, `test_dashboard_api`, `test_rose_mode`, `test_adversarial`, `test_observability`, `test_env_example`. The full suite is currently 358 passing (`test_whisper_bridge` covers the flagged conference bridge; `test_telephony_signals` covers the caller-name signal; `test_fallback_b` covers the senior text and dashboard Contain) (`test_disconnect` covers FR-015 auto-disconnect; `test_ws_relay` covers the transfer window; `test_twilio_failures` covers the transfer revert), plus 12 dashboard tests (`dashboard/tests/caregiver-actions.test.jsx`, `next-config.test.js`; `cd dashboard; npm test`, run in CI). The backend suite against a real Redis is not in CI. Requirements (FR/NFR/US, traceability matrix) live in `docs/requirements/`.
 
 The tests use `fakeredis.aioredis.FakeRedis`, `asyncio.run` inside sync tests (pytest-asyncio isn't used), and `fastapi.testclient.TestClient`. Relay tests monkeypatch `CallStateMachine.from_env`, `ws_relay.classify_turn`, and `ws_relay.stream_reply`, and sign requests with `RequestValidator(TOKEN).compute_signature`. Follow that pattern rather than hitting Anthropic, Twilio, or Redis.
 

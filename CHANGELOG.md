@@ -7,6 +7,32 @@ All notable changes to ScamShield are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Fallback B (ADR-020 amendment): optional senior safety text on a cold transfer (`SENIOR_TRANSFER_SMS=1`, fixed line by band) and a dashboard **Contain** button (`POST /api/calls/{sid}/contain`, single-use action-bound token) that runs the press-9 path for a bridged call. `senior_digit` now shares `contain_bridged`; log event renamed `senior_escalated` → `call_contained by=senior|caregiver`. `tests/test_fallback_b.py`.
+- Caller-name signal (FR-016.4, ADR-021 amendment; needs `LOOKUP_ENABLED=1`): an explicit self-introduction ("my name is X", "this is X calling") triggers one Lookup Caller Name request per US call; a CNAM personal name sharing no word with the claim adds +10 (`name_mismatch`). No data, business names and errors add 0; only name-word digests are cached.
+- Guardian Whisper bridge (ADR-027, FR-019; off unless `WHISPER_BRIDGE=1`, not proven live): approved calls join an opaque-UUID Conference; signed `/twilio/conference` dials the senior on the caller's join and adds a coaching leg (`COACH_SIP_URI`) on the senior's join, each once; `/twilio/whisper` + `/ws/whisper` play only fixed whisper templates from grounded classifier categories; keypad 9 on the coach leg runs `senior_digit`; coach failure leaves the call running, an unanswered senior returns the caller to screening. `tests/test_whisper_bridge.py`.
+- Independent review fixes: rate limiter keys on the real client behind a proxy (`FORWARDED_ALLOW_IPS`) and fails open when its table is full (ADR-024 amendment); a late kinship reply or keypad deadline no longer rewrites APPROVED_TRANSFER (press 9 and the bridged-call detach keep working, no second approval); safe-word tries reserved before hashing; comma-grouped codes redacted unless a currency marker is adjacent; sandbox checks proof of work before the allowlist; README containment timing and press-9 wording corrected.
+- Phase 8 release readiness: MIT `LICENSE`; README rewritten for 2.0 (pitch, sandbox and dial-in placeholders, 3 scenarios, diagram, "Major updates built during the hackathon"); one-command stack `docker compose up --build` (new `dashboard/Dockerfile`, backend and dashboard services on loopback); `docs/DEPLOY.md` (persistent TLS host, Caddy example, Anthropic spend limit and Twilio usage triggers); `docs/RELEASE-CHECKLIST.md`; `docs/ARCHITECTURE.md` updated for the containment agent and 2.0 additions.
+- Phase 7 decision (ADR-026): Twilio Agent Connect migration deferred; the relay loop stays the safety boundary and Conversation Memory would add an unredacted, non-expiring store of caller content. Revisit criteria recorded.
+- Phase 6 judge sandbox (ADR-025, FR-018; off unless `SANDBOX_ENABLED=1`): `/demo` page, proof-of-work `/sandbox/call` to operator-allowlisted numbers only (1 per number per hour, hourly cap), scripted scammer on `/ws/sandbox` with labelled Guardian warnings, press 9 to end, 180 s limit, summary SMS. `tests/test_sandbox.py`.
+- Rate limiting (ADR-024): per-client fixed window on `/twilio/` (300/min), `/api/` (120/min) and `/ws/` (60/min, handshake refused with 1008); HTTP over the limit gets 429 + `Retry-After`. Health probes exempt. `tests/test_rate_limit.py`.
+- Phase 5 (ADR-023, FR-017): liveness phrase on the first Review reply (3 fresh words via `secrets`; wrong or late answer +25, scored in code before the reply); dashboard form to set the family safe word (digits cleared, never kept in state). Tests: `tests/test_liveness.py`, 2 dashboard tests.
+- Phase 4 press-9 handler (ADR-022): `senior_digit` / `CallStateMachine.escalate` move a bridged call to permanent containment, re-bridge the caller to the relay (dropping the senior) and send an urgent family SMS. Other digits, a 9 before the bridge and a repeated 9 are ignored. Not yet wired to a digit source.
+- Phase 4 (ADR-022, partial): deterministic Guardian Whisper policy (`backend/app/whisper.py`: fixed templates under 12 words, priority, 30 s cooldown, queue while the senior speaks except code and payment). Bridge, press-9 and whisper delivery are not built yet.
+- Phase 3 (ADR-021, FR-016): Lookup line type now runs with a 3 s timeout and a 1 h per-number cache (hashed key; failures not cached); tests for every `StirVerstat` value, missing parameter, Lookup timeout/error and cache hit (`tests/test_telephony_signals.py`). Caller-name signal deferred (US-only, paid, needs a comparison target).
+- Phase 2 spike (ADR-020, off unless `COACH_SPIKE=1`): `/twilio/coach` and `/ws/coach` ConversationRelay coach leg that whispers one fixed line and logs only what it hears by count; `scripts/spike_coach_leg.py` (dry run by default). Live proof pending.
+- Phase 1 hardening (ADR-019): `redact()` now masks "double five", "triple zero", "oh", tens/teens words ("twenty one"), slash-, dot- and comma-separated runs and zero-width separators when a run stands for 4+ digits (comma-thousands amounts like `$4,500,000` stay readable). Table-driven tests in `tests/test_redaction.py`.
+- Dashboard `npm run lint` (ESLint, `eslint-config-next`) and `npm run typecheck` (`tsc --noEmit`, `checkJs`); CI runs both, plus `bandit` and a gitleaks secret scan.
+- Kinship handshake: a family-emergency signal texts the caregiver `YES <code>` / `IMPOSTOR <code>` (call-bound, single use) and, if a safe word is set, asks the caller to key it on the keypad (`dtmf`, `#` to submit, 2 tries, 45 s timeout). IMPOSTOR +50, failed or unanswered challenge +25, YES plus a correct safe word -40; no SMS reply is unverified, not impostor. A safe word never lowers a peak of 70+.
+- `PUT /api/safeword` (6-12 digits). Only a salted PBKDF2 hash is stored; the digits never reach the LLM, logs, transcript or SSE.
+- Telephony signals: failed or missing STIR/SHAKEN attestation +15 (forwarded from `StirVerstat` as a relay custom parameter); non-fixed VoIP +10 when `LOOKUP_ENABLED=1`. They only add to the score.
+- `CallStateMachine.adjust`, a signed score adjustment that revokes a pending approval when risk rises.
+- Tests: `tests/test_kinship_telephony.py` (10).
+
+### Changed
+- Fix: `/twilio/voice` now sets `dtmfDetection="true"` on ConversationRelay; without it the keypad safe-word challenge received no digits in live calls.
+- Grandma Rose retired: containment now uses a neutral automated-assistant prompt (no persona, no baiting) and a 60 s hard cap (was 120 s default, 600 s max). Dashboard says "containment agent".
+- The containment line is now a neutral "person unavailable" goodbye with no message offer (Rose demotion, IDEA.md section 6).
+
 - CI `audit` job: `pip-audit` on the pinned `constraints.txt` and `npm audit --omit=dev --audit-level=high` for the dashboard.
 - Dependabot weekly update PRs for pip, npm and GitHub Actions.
 - Backend `Dockerfile` (Python 3.13 slim, non-root, `PORT` env, `HEALTHCHECK` on `/readyz`) and a CI job that builds it.
@@ -77,7 +103,7 @@ First tagged release. Hardening milestone.
 
 ### Known gaps
 
-- Comma/slash-separated digits, spoken-word numbers and zero-width separators still bypass `redact()`.
+- ~~Comma/slash-separated digits, spoken-word numbers and zero-width separators still bypass `redact()`.~~ Closed by ADR-019.
 - A HANGUP code for an already-closed call still sends a Twilio hangup to that call's own SID.
 - SMS evidence can quote up to 120 chars of caller text.
 - uvicorn access logs are plaintext; run with `--no-access-log`.

@@ -52,7 +52,7 @@ async def events(last_event_id: str = Header("0-0"), machine=Depends(get_machine
 
 
 class TokenRequest(BaseModel):
-    action: Literal["transfer", "hangup"]
+    action: Literal["transfer", "hangup", "contain"]
 
 
 class Credential(BaseModel):
@@ -77,9 +77,10 @@ def call_errors():
         raise HTTPException(502, "Twilio call update failed") from None
 
 
-def hangup_key(sid, token):
+def hangup_key(sid, token, action="hangup"):
+    """Single-use caregiver credential, bound to one call and one action (a hangup token cannot contain)."""
     digest = hashlib.sha256(f"{sid}\0{token}".encode()).hexdigest()
-    return f"scamshield:hangup:{digest}"
+    return f"scamshield:{action}:{digest}"
 
 
 @router.post("/calls/{sid}/token")
@@ -93,7 +94,7 @@ async def issue_token(sid: str, body: TokenRequest, response: Response, machine=
             if snapshot.state == CallState.MESSAGE_CLOSED:
                 raise ValueError("Closed")
             token = secrets.token_urlsafe(32)
-            await machine.redis.set(hangup_key(sid, token), "1", ex=machine.token_ttl)
+            await machine.redis.set(hangup_key(sid, token, body.action), "1", ex=machine.token_ttl)
     response.headers["Cache-Control"] = "no-store"
     return {"token": token}
 
@@ -114,9 +115,34 @@ async def hangup(sid: str, body: Credential, machine=Depends(get_machine)):
     return Response(status_code=204)
 
 
+@router.post("/calls/{sid}/contain", status_code=204)
+async def contain(sid: str, body: Credential, machine=Depends(get_machine)):
+    """Fallback B (ADR-020): the caregiver's press-9. Valid only while the call is bridged to the senior."""
+    with call_errors():
+        if not await machine.redis.delete(hangup_key(sid, body.token, "contain")):
+            raise ValueError("Invalid credential")
+        if not await twilio_webhooks.contain_bridged(machine, sid, by="caregiver"):
+            raise ValueError("Call is not bridged")
+    return Response(status_code=204)
+
+
 @router.post("/calls/{sid}/rose", status_code=204)
 async def rose(sid: str, body: RoseRequest, machine=Depends(get_machine)):
     with call_errors():
         snapshot = await machine.set_rose(sid, enabled=body.enabled)
         await publish_call(machine, sid, snapshot)
+    return Response(status_code=204)
+
+
+class SafewordRequest(BaseModel):
+    digits: object  # any JSON type: set_safeword rejects non-strings, so pydantic never echoes a number back
+
+
+@router.put("/safeword", status_code=204)
+async def safeword(body: SafewordRequest, machine=Depends(get_machine)):
+    """Family keypad safe word. Validated by hand: a pydantic 422 would echo the digits back."""
+    try:
+        await machine.set_safeword(body.digits)
+    except ValueError:
+        raise HTTPException(422, "Safe word must be 6-12 digits") from None
     return Response(status_code=204)

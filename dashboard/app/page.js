@@ -59,7 +59,7 @@ export default function Dashboard() {
   const [selected, select] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
-  const operation = useRef(null);
+  const operation = useRef(/** @type {AbortController | null} */ (null));
   const call = calls[selected];
   const records = Object.values(calls).reverse();
   const active = records.filter(item => !terminal(item)).length;
@@ -131,7 +131,7 @@ export default function Dashboard() {
       if (!res.ok) throw new Error({
         409: "This action is no longer available for this call.",
         502: action === "transfer" ? "The phone service could not transfer the call. Screening continues; you can try again."
-                                   : "The phone service did not confirm the hangup. Check the call before trying again.",
+                                   : "The phone service did not confirm the action. Check the call before trying again.",
         503: "The call service is busy. Try again in a moment.",
       }[res.status] || "The call service could not confirm the action.");
       return res;
@@ -139,16 +139,32 @@ export default function Dashboard() {
     try {
       if (action === "rose") {
         await post(action, { enabled: !call.rose_active });
-        setNotice(call.rose_active ? "Rose mode stopped." : "Rose mode enabled.");
+        setNotice(call.rose_active ? "Containment agent stopped." : "Containment agent started.");
       } else {
         const credential = await (await post("token", { action })).json();
         await post(action, credential);
-        setNotice(action === "transfer" ? "Transfer approved." : "Hangup confirmed.");
+        setNotice({ transfer: "Transfer approved.", hangup: "Hangup confirmed.",
+                    contain: "Caller moved to the containment agent." }[action]);
       }
     } catch (err) {
       if (!controller.signal.aborted) setNotice(err.message || "Connection interrupted.");
     } finally {
       if (operation.current === controller) { operation.current = null; setBusy(false); }
+    }
+  }
+
+  async function saveSafeword(form) {
+    const digits = String(new FormData(form).get("safeword") || "");
+    form.reset(); // the digits are never kept in state or shown again
+    try {
+      const res = await fetch("/api/safeword", {
+        method: "PUT", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        body: JSON.stringify({ digits }),
+      });
+      if (res.status === 401) return signOut("Sign in again to set the safe word.");
+      setNotice(res.ok ? "Safe word saved." : "The safe word must be 6 to 12 digits.");
+    } catch {
+      setNotice("Connection interrupted. The safe word was not saved.");
     }
   }
 
@@ -158,7 +174,7 @@ export default function Dashboard() {
       <form onSubmit={e => {
         e.preventDefault();
         const value = new FormData(e.currentTarget).get("token");
-        if (value) { setConnection("Connecting"); setNotice(""); setToken(value); }
+        if (value) { setConnection("Connecting"); setNotice(""); setToken(String(value)); }
       }}>
         <label htmlFor="token">Caregiver access token</label>
         <input id="token" type="password" name="token" autoComplete="current-password" required/>
@@ -183,11 +199,19 @@ export default function Dashboard() {
           aria-pressed={selected === item.callSid} onClick={() => { select(item.callSid); setNotice(""); }}>
           <strong>{item.callSid}</strong><span><i className={"dot " + band(item.peak_risk)} aria-hidden="true"/>{label(item.state)}</span>
         </button>)}
+        <form className="safeword" onSubmit={e => { e.preventDefault(); saveSafeword(e.currentTarget); }}>
+          <h2>Family safe word</h2>
+          <p>Callers who claim to be family may be asked to type it on their keypad. Only a salted hash is stored.</p>
+          <label htmlFor="safeword">New safe word (6 to 12 digits)</label>
+          <input id="safeword" name="safeword" type="password" inputMode="numeric" pattern="[0-9]{6,12}"
+            autoComplete="new-password" required/>
+          <button>Save safe word</button>
+        </form>
       </aside>
       {call ? <section className="details">
         {call.peak_risk >= 70 && !terminal(call) && <div className="alert" role="alert">
           <strong>Likely scam in progress</strong>
-          <span>{call.rose_active ? "Grandma Rose is keeping the caller talking. Nothing can be transferred." : "Review the evidence below, then hang up or start Rose mode."}</span>
+          <span>{call.rose_active ? "The containment agent is handling the caller. Nothing can be transferred." : "Review the evidence below, then hang up or start the containment agent."}</span>
         </div>}
         <div className="card summary">
         <div className="heading"><h2>Call overview</h2><span className={"badge " + band(call.peak_risk)}>{label(call.state)}</span></div>
@@ -196,12 +220,17 @@ export default function Dashboard() {
         <fieldset disabled={busy || terminal(call) || connection !== "Live"}>
           <legend>Caregiver controls</legend>
           <button className="primary" disabled={call.peak_risk >= 70 || !call.turn_id} onClick={() => control("transfer")}>Approve transfer</button>
-          <button disabled={call.peak_risk < 70} onClick={() => control("rose")}>{call.rose_active ? "Stop Rose mode" : "Start Rose mode"}</button>
+          <button disabled={call.peak_risk < 70} onClick={() => control("rose")}>{call.rose_active ? "Stop containment agent" : "Start containment agent"}</button>
           <button className="danger" onClick={() => control("hangup")}>Hang up</button>
         </fieldset>
+        {call.state === "APPROVED_TRANSFER" && <div className="hint" role="note">
+          <p>Connected to your loved one. If it turns into a scam, Contain pulls the caller back to the containment
+            agent and drops your loved one from the call.</p>
+          <button className="danger" disabled={busy || connection !== "Live"} onClick={() => control("contain")}>Contain</button>
+        </div>}
         {call.peak_risk >= 70 && !terminal(call) && <p className="hint" role="note">
-          {call.rose_active ? "Rose mode is on. The call ends when the Rose time limit is reached."
-                            : "High risk: this call ends automatically after about 45 seconds (default setting) unless you start Rose mode."}
+          {call.rose_active ? "The containment agent is on. The call ends when its 60-second limit is reached."
+                            : "High risk: this call ends automatically after about 45 seconds (default setting) unless you start the containment agent."}
         </p>}</div>
         <section className="card"><h2>Verified evidence</h2>
           {call.evidence.length ? call.evidence.map((s,i) => <blockquote key={i}><span>{label(s.category)} · Turn {s.turn_id}</span>“{s.quote}”</blockquote>)

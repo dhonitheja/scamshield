@@ -128,12 +128,12 @@ def test_close_message_unless_rose_guard(monkeypatch):
         for sid in ("A", "B"):
             await machine.attach(sid, "relay")
             await assess(machine, 75, sid=sid)
-            assert (await machine.set_rose(sid, enabled=True)).rose_deadline == 1120
-        now[0] = 1060
+            assert (await machine.set_rose(sid, enabled=True)).rose_deadline == 1060
+        now[0] = 1030
         kept = await machine.close_message("A", relay_id="relay", unless_rose=True)
-        assert (kept.state, kept.rose_deadline) == (CallState.CONTAINMENT, 1120)
+        assert (kept.state, kept.rose_deadline) == (CallState.CONTAINMENT, 1060)
         assert await machine.snapshot("A") == kept
-        now[0] = 1120
+        now[0] = 1060
         assert (await machine.snapshot("A")).rose_active
         closed = await machine.close_message("A", relay_id="relay", unless_rose=True)
         assert (closed.state, closed.rose_deadline) == (CallState.MESSAGE_CLOSED, None)

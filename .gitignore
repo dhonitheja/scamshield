@@ -15,3 +15,13 @@ build_spec.py
 *.docx
 .env
 .coverage
+
+# Local AI-agent / IDE configuration (personal tooling, not part of the project)
+.agents/
+.claude/
+.cursor/
+.windsurfrules
+AGENT.md
+dashboard/AGENTS.md
+.github/copilot-instructions.md
+scamshield-2.0-build-prompt.md
