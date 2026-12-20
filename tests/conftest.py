@@ -1,6 +1,12 @@
 import pytest
 
-from backend.app import ws_relay
+from backend.app import rate_limit, ws_relay
+
+
+@pytest.fixture(autouse=True)
+def _fresh_rate_limit():
+    """Counters are process-wide; each test starts with a clean window."""
+    rate_limit.reset()
 
 
 @pytest.fixture(autouse=True)

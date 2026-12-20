@@ -10,7 +10,7 @@ Status: Accepted in part (2026-12-19). Amends ADR-008. Delivery of whispers (coa
 5. Dashboard wording says "containment agent". Internal names (`rose_*`, `ROSE_DURATION_SECONDS`) are kept to avoid a risky rename; revisit at release.
 
 ## Not yet built
-Conference bridge, whisper delivery, coach-join failure handling, and the route that feeds the senior's digits to `senior_digit`. A `<Dial>` leg gives no mid-call keypad source, so that entry point waits on the delivery decision (ADR-020). No public rate limiter exists in the app yet; tracked for Phase 8.
+Conference bridge, whisper delivery, coach-join failure handling, and the route that feeds the senior's digits to `senior_digit`. A `<Dial>` leg gives no mid-call keypad source, so that entry point waits on the delivery decision (ADR-020). Rate limiting was added in ADR-024.
 
 ## STRIDE
 - Spoofing: a caller cannot trigger a press 9; DTMF will come only from the senior's leg (to be built and tested).

@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
-from . import coach_spike, dashboard_api, logging_setup, state_machine, twilio_webhooks, ws_relay
+from . import coach_spike, dashboard_api, logging_setup, rate_limit, state_machine, twilio_webhooks, ws_relay
 
 READY_TIMEOUT_SECONDS = 1.0  # ADR-017 fixes the readiness PING bound at 1 s
 
@@ -28,6 +28,7 @@ app.include_router(twilio_webhooks.router)
 app.include_router(ws_relay.router)
 app.include_router(coach_spike.router)
 app.include_router(dashboard_api.router)
+app.add_middleware(rate_limit.RateLimit)  # every /twilio, /api and /ws request; health probes stay unlimited
 
 
 @app.get("/healthz")
