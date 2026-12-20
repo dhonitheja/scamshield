@@ -94,3 +94,78 @@ def test_voip_adds_ten_and_lookup_failure_adds_nothing(monkeypatch):
         raise RuntimeError("lookup down")
 
     assert run_signals(monkeypatch, boom) == 0  # error: call continues, no signal
+
+
+@pytest.mark.parametrize(
+    ("text", "claim"),
+    [
+        ("Hi, my name is John Smith.", {"john", "smith"}),
+        ("my name's José and I need help", {"jose"}),
+        ("Hello, this is Mary calling about the bill", {"mary"}),
+        ("This is Mary Jones speaking.", {"mary", "jones"}),
+        ("This is urgent, grandma.", set()),  # bare "this is X" is never a claim
+        ("this is the bank calling", {"bank"}),
+        ("I need you to send money today", set()),
+    ],
+)
+def test_claimed_name_only_from_explicit_introductions(text, claim):
+    assert ws_relay.claimed_name(text) == claim
+
+
+def run_name_signal(monkeypatch, cnam, claim):
+    monkeypatch.setattr(twilio_webhooks, "lookup_caller_name", cnam)
+
+    async def no_alert(*a, **k):
+        return None
+
+    monkeypatch.setattr(ws_relay, "deliver_alert", no_alert)
+
+    async def scenario():
+        m = machine()
+        await m.start("A")
+        await ws_relay.name_signal(m, "A", CALLER, claim, set())
+        snapshot = await m.snapshot("A")
+        stored = [await m.redis.get(k) async for k in m.redis.scan_iter("scamshield:cnam:*")]
+        return snapshot.adjustments.get("name_mismatch", 0), stored
+
+    return asyncio.run(scenario())
+
+
+def test_name_mismatch_adds_ten_and_a_match_adds_nothing(monkeypatch):
+    assert run_name_signal(monkeypatch, lambda n: "SMITH JOHN", {"kevin"})[0] == 10
+    assert run_name_signal(monkeypatch, lambda n: "SMITH JOHN", {"john"})[0] == 0
+    assert run_name_signal(monkeypatch, lambda n: "Muñoz Ana", {"ana", "munoz"})[0] == 0  # accents folded
+
+
+@pytest.mark.parametrize("cnam", ["WIRELESS CALLER", "UNAVAILABLE", "", None])
+def test_cnam_without_a_personal_name_adds_nothing(monkeypatch, cnam):
+    assert run_name_signal(monkeypatch, lambda n: cnam, {"kevin"})[0] == 0
+
+
+def test_cnam_cache_holds_digests_not_the_name_or_number(monkeypatch):
+    calls = []
+    mismatch, stored = run_name_signal(monkeypatch, lambda n: calls.append(n) or "ROBERT JONES", {"kevin"})
+    assert mismatch == 10 and calls == [CALLER]
+    assert len(stored) == 1 and b"robert" not in stored[0].lower() and b"1111" not in stored[0]
+
+
+def test_business_cnam_is_not_a_personal_name(monkeypatch):
+    class Result:
+        caller_name = {"caller_name": "ACME PHARMACY", "caller_type": "BUSINESS", "error_code": None}
+
+    class Client:
+        class lookups:
+            class v2:
+                @staticmethod
+                def phone_numbers(number):
+                    return type("P", (), {"fetch": staticmethod(lambda fields: Result)})
+
+    monkeypatch.setattr(twilio_webhooks, "client", Client)
+    assert twilio_webhooks.lookup_caller_name(CALLER) is None
+
+
+def test_caller_name_lookup_failure_adds_nothing_and_is_not_cached(monkeypatch):
+    def boom(n):
+        raise RuntimeError("lookup down")
+
+    assert run_name_signal(monkeypatch, boom, {"kevin"}) == (0, [])

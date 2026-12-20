@@ -1,9 +1,11 @@
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import re
 import secrets
+import unicodedata
 import uuid
 from contextlib import suppress
 from xml.etree import ElementTree as ET
@@ -105,6 +107,45 @@ async def line_type_for(machine, number):
     if kind:  # failures and timeouts are not cached, so a later call retries
         await machine.redis.set(key, kind, ex=LOOKUP_CACHE_SECONDS)
     return kind
+
+
+# CNAM fillers that carry no identity; a name made only of these counts as "no data".
+CNAM_FILLER = frozenset(
+    "wireless caller unavailable unknown private restricted anonymous name not available toll free cell phone".split()
+)
+
+
+def name_tokens(text):
+    """Lowercase ASCII words of 2+ letters, accents folded ("José" -> "jose")."""
+    folded = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+    return {word for word in re.findall(r"[a-z]+", folded) if len(word) > 1}
+
+
+def name_digest(token):
+    # ponytail: unsalted, so a name list can reverse it; it only keeps plain names out of Redis for the 1 h cache.
+    return hashlib.sha256(b"scamshield-cnam:" + token.encode()).hexdigest()[:16]
+
+
+def lookup_caller_name(number):
+    """Lookup v2 Caller Name (US carriers only, billed per request even when empty)."""
+    info = client().lookups.v2.phone_numbers(number).fetch(fields="caller_name").caller_name or {}
+    name = info.get("caller_name")
+    return name if isinstance(name, str) and info.get("caller_type") != "BUSINESS" else None
+
+
+async def caller_name_digests(machine, number):
+    """Digests of the CNAM name's words; [] when there is no usable personal name. Bounded and cached like
+    line_type_for, and only token digests are stored, never the name or the number."""
+    key = "scamshield:cnam:" + hashlib.sha256(number.encode()).hexdigest()
+    cached = await machine.redis.get(key)
+    if cached:
+        return json.loads(cached)
+    async with asyncio.timeout(LOOKUP_TIMEOUT_SECONDS):
+        name = await twilio_call(lookup_caller_name, number)
+    tokens = name_tokens(name or "")
+    digests = [] if tokens <= CNAM_FILLER else sorted(name_digest(t) for t in tokens)
+    await machine.redis.set(key, json.dumps(digests), ex=LOOKUP_CACHE_SECONDS)  # empty is cached too: it was billed
+    return digests
 
 
 def update_call(sid, **changes):

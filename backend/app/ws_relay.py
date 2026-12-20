@@ -19,7 +19,10 @@ from .events import publish_call
 from .logging_setup import call_ref
 from .personas import GREETING, ROSE_PROMPT, SCREENER_PROMPT
 from .twilio_webhooks import (
+    caller_name_digests,
     line_type_for,
+    name_digest,
+    name_tokens,
     notify_risk,
     start_kinship_check,
     stir_adjustment,
@@ -76,6 +79,17 @@ LIVENESS_WORDS = (
 LIVENESS_SECONDS = 20
 LIVENESS = True  # tests that predate Phase 5 switch it off (tests/conftest.py); production always asks
 History = list[dict[str, str]]
+# Caller-name signal (FR-016.4): only explicit self-introductions. A bare "this is X" would read "this is urgent".
+CLAIM_RE = re.compile(
+    r"\bmy name(?:'s| is) ((?:[^\W\d_]+ ?){1,2})|\bthis is ((?:[^\W\d_]+ ){1,2})(?:calling|speaking)\b", re.I
+)
+CLAIM_SKIP = frozenset("and im from with the here your calling speaking just um uh".split())
+NAME_MISMATCH = 10
+
+
+def claimed_name(text: str) -> set[str]:
+    match = CLAIM_RE.search(text)
+    return name_tokens(match.group(1) or match.group(2)) - CLAIM_SKIP if match else set()
 
 
 def new_phrase() -> str:
@@ -109,6 +123,7 @@ class Conversation:
     safeword_asked: bool = False
     live_phrase: str | None = None  # asked once per call; cleared to "" once answered
     live_asked_at: float = 0.0
+    name_checked: bool = False  # one paid caller-name Lookup per call at most
 
     def begin_speech(self) -> None:
         self.playback = {"role": "assistant", "content": ""}
@@ -210,6 +225,18 @@ async def telephony_signals(machine, sid, stir, caller, alerts):
         log.warning("event=telephony_failed error_class=%s", type(exc).__name__)
 
 
+async def name_signal(machine, sid, caller, claim, alerts):
+    """+10 when the CNAM has a personal name sharing no word with the name the caller gave. No CNAM data adds 0."""
+    try:
+        known = await caller_name_digests(machine, caller)
+        if known and not {name_digest(token) for token in claim} & set(known):
+            snapshot = await machine.adjust(sid, {"name_mismatch": NAME_MISMATCH})
+            await publish_call(machine, sid, snapshot)
+            track(alerts, deliver_alert(machine, sid, snapshot, []))
+    except Exception as exc:
+        log.warning("event=name_signal_failed error_class=%s", type(exc).__name__)
+
+
 async def safeword_attempt(machine, sid, digits, alerts):
     tries = await machine.reserve_safeword_try(sid)  # counted before the hash, so rapid '#' gets no extra guesses
     if tries is None:
@@ -296,7 +323,8 @@ async def relay(ws: WebSocket) -> None:
         log.info("event=call_attached call_ref=%s", call_ref(sid))
         params = setup.get("customParameters")
         stir = params.get("stir", "") if isinstance(params, dict) else ""
-        track(alerts, telephony_signals(machine, sid, stir if isinstance(stir, str) else "", setup.get("from"), alerts))
+        caller = setup.get("from")
+        track(alerts, telephony_signals(machine, sid, stir if isinstance(stir, str) else "", caller, alerts))
         dtmf = ""
         session.begin_speech()
         await session.speak(ws, GREETING, last=True)
@@ -423,6 +451,15 @@ async def relay(ws: WebSocket) -> None:
                                     await publish_call(machine, sid, failed)
                                     track(alerts, deliver_alert(machine, sid, failed, []))
                                 session.live_phrase = ""
+                            if (
+                                not session.name_checked
+                                and os.getenv("LOOKUP_ENABLED") == "1"
+                                and isinstance(caller, str)
+                                and caller.startswith("+1")  # Caller Name covers US carriers only
+                                and (claim := claimed_name(clean))
+                            ):
+                                session.name_checked = True
+                                track(alerts, name_signal(machine, sid, caller, claim, alerts))
                             while len(caller_turns) > MAX_CALLER_TURNS:
                                 del caller_turns[min(caller_turns)]
                             await publish_call(

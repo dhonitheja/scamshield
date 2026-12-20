@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from twilio.request_validator import RequestValidator
 
-from backend.app import ws_relay
+from backend.app import twilio_webhooks, ws_relay
 from backend.app.classifier import Category, Classification, POLICY_VERSION, Signal
 from backend.app.state_machine import CallStateMachine
 from backend.app.security import redact
@@ -371,3 +371,51 @@ def test_malformed_frame_closes_1008(client, monkeypatch, frame):
         with pytest.raises(WebSocketDisconnect) as closed:
             ws.receive_json()
         assert closed.value.code == 1008
+
+
+# Caller-name signal (FR-016.4): a self-introduction triggers at most one paid Lookup per call.
+def test_caller_name_lookup_once_per_call_on_self_introduction(client, monkeypatch):
+    machine = CallStateMachine(FakeRedis())
+    monkeypatch.setattr(CallStateMachine, "from_env", lambda: machine)
+    monkeypatch.setenv("LOOKUP_ENABLED", "1")
+    looked = []
+    monkeypatch.setattr(twilio_webhooks, "lookup_line_type", lambda n: "mobile")
+    monkeypatch.setattr(twilio_webhooks, "lookup_caller_name", lambda n: looked.append(n) or "ROBERT JONES")
+
+    async def stream(history):
+        yield "Okay."
+
+    async def no_alert(*a, **k):
+        return None
+
+    monkeypatch.setattr(ws_relay, "stream_reply", stream)
+    monkeypatch.setattr(ws_relay, "deliver_alert", no_alert)
+    with connect(client) as ws:
+        ws.send_json({"type": "setup", "callSid": "CA123", "sessionId": "VX123", "from": "+15550001111"})
+        assert ws.receive_json()["token"] == ws_relay.GREETING
+        for text in ("This is urgent.", "My name is Kevin Hart.", "My name is Kevin."):
+            prompt(ws, text)
+            assert ws.receive_json()["token"] == "Okay."
+            assert ws.receive_json()["last"]
+    assert looked == ["+15550001111"]
+    assert client.portal.call(machine.snapshot, "CA123").adjustments["name_mismatch"] == 10
+
+
+def test_caller_name_not_looked_up_for_non_us_or_when_disabled(client, monkeypatch):
+    monkeypatch.setattr(twilio_webhooks, "lookup_line_type", lambda n: "mobile")
+    looked = []
+    monkeypatch.setattr(twilio_webhooks, "lookup_caller_name", lambda n: looked.append(n) or "ROBERT JONES")
+
+    async def stream(history):
+        yield "Okay."
+
+    monkeypatch.setattr(ws_relay, "stream_reply", stream)
+    for enabled, caller in (("1", "+447700900123"), ("", "+15550001111")):
+        monkeypatch.setenv("LOOKUP_ENABLED", enabled)
+        with connect(client) as ws:
+            ws.send_json({"type": "setup", "callSid": "CA123", "sessionId": "VX123", "from": caller})
+            ws.receive_json()
+            prompt(ws, "My name is Kevin.")
+            assert ws.receive_json()["token"] == "Okay."
+            ws.receive_json()
+    assert looked == []
