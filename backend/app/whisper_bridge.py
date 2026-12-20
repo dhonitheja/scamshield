@@ -108,7 +108,9 @@ async def add_senior(machine, room, conference_sid):
 
 async def add_coach(room, conference_sid, senior_sid):
     uri = os.getenv("COACH_SIP_URI", "")
-    if not SIP_RE.fullmatch(uri) or not SID_RE.fullmatch(senior_sid):
+    username = os.getenv("COACH_SIP_USERNAME")
+    password = os.getenv("COACH_SIP_PASSWORD")
+    if not (username and password and SIP_RE.fullmatch(uri) and SID_RE.fullmatch(senior_sid)):
         log.warning("event=coach_skipped reason=unconfigured")
         return
     try:
@@ -117,6 +119,8 @@ async def add_coach(room, conference_sid, senior_sid):
             conference_sid,
             from_=hooks.phone("TWILIO_PHONE_NUMBER"),
             to=f"{uri}?X-Room={room}",
+            sip_auth_username=username,
+            sip_auth_password=password,
             label="coach",
             coaching=True,
             call_sid_to_coach=senior_sid,

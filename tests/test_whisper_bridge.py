@@ -45,6 +45,8 @@ def env(monkeypatch):
         "SENIOR_PHONE_NUMBER": "+14155550003",
         "WHISPER_BRIDGE": "1",
         "COACH_SIP_URI": "sip:coach@scamshield.sip.twilio.com",
+        "COACH_SIP_USERNAME": "coach",
+        "COACH_SIP_PASSWORD": "test-only",
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("CAREGIVER_PHONE_NUMBER", raising=False)
@@ -153,6 +155,15 @@ def test_senior_join_adds_coach_only_the_senior_hears(env):
     [call] = env["create"].call_args_list
     assert call.kwargs["coaching"] is True and call.kwargs["call_sid_to_coach"] == SENIOR
     assert call.kwargs["to"] == f"sip:coach@scamshield.sip.twilio.com?X-Room={room}"
+    assert call.kwargs["sip_auth_username"] == "coach"
+    assert call.kwargs["sip_auth_password"] == "test-only"
+
+
+def test_missing_coach_password_skips_sip_call(env, monkeypatch):
+    monkeypatch.delenv("COACH_SIP_PASSWORD")
+    env["transfer"]()
+    join(env, room_of(env), "senior", SENIOR)
+    env["create"].assert_not_called()
 
 
 def test_coach_failure_or_bad_sip_uri_leaves_call_running(env, monkeypatch):
