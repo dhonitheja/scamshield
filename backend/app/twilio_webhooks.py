@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import secrets
+import uuid
 from contextlib import suppress
 from xml.etree import ElementTree as ET
 
@@ -12,11 +13,11 @@ from redis.exceptions import RedisError
 from twilio.http.http_client import TwilioHttpClient
 from twilio.rest import Client
 
-from .config import relay_url
+from .config import public_origin, relay_url
 from .events import publish_call
 from .logging_setup import call_ref
 from .security import redact, require_twilio_form
-from .state_machine import CallStateMachine, StateContention
+from .state_machine import CALL_STATE_TTL_SECONDS, CallStateMachine, StateContention
 
 router = APIRouter(prefix="/twilio", dependencies=[Depends(require_twilio_form)])
 TERMINAL_STATUSES = frozenset({"completed", "failed", "busy", "no-answer", "canceled"})
@@ -196,16 +197,50 @@ async def start_kinship_check(machine, sid):
     await twilio_call(send_sms, body)
 
 
+ROOM_PREFIX = "scamshield:room:"  # + opaque room name -> caller CallSid (Guardian Whisper bridge, ADR-027)
+
+
+def whisper_bridge_on() -> bool:
+    return os.getenv("WHISPER_BRIDGE") == "1"
+
+
+def relay_twiml() -> str:
+    root = ET.Element("Response")
+    connect = ET.SubElement(root, "Connect")
+    ET.SubElement(connect, "ConversationRelay", url=relay_url(), interruptible="speech", dtmfDetection="true")
+    return ET.tostring(root, encoding="unicode")
+
+
 async def transfer_call(machine, sid, token):
     number = phone("SENIOR_PHONE_NUMBER")
     if not await machine.approve_transfer(sid, token, authenticated=True):
         raise ValueError("Invalid approval")
     root = ET.Element("Response")
-    ET.SubElement(root, "Dial").text = number
+    room = None
+    if whisper_bridge_on():
+        # The caller waits in an opaque room; /twilio/conference dials the senior once the caller joins (ADR-027).
+        room = uuid.uuid4().hex
+        await machine.redis.set(ROOM_PREFIX + room, sid, ex=CALL_STATE_TTL_SECONDS)
+        conference = ET.SubElement(
+            ET.SubElement(root, "Dial"),
+            "Conference",
+            participantLabel="caller",
+            endConferenceOnExit="true",  # press 9 moves the caller out, which ends the room and drops the senior
+            beep="false",
+            waitUrl="",
+            statusCallback=public_origin() + "/twilio/conference",
+            statusCallbackEvent="join end",
+        )
+        conference.text = room
+    else:
+        ET.SubElement(root, "Dial").text = number
     try:
         # One attempt: a retry could dial twice. The credential stays consumed on failure (ADR-014).
         await twilio_call(update_call, sid, twiml=ET.tostring(root, encoding="unicode"))
     except TwilioCallError:
+        if room:
+            with suppress(RedisError):
+                await machine.redis.delete(ROOM_PREFIX + room)
         # Staying in APPROVED_TRANSFER would block every later caller turn and drop the call; resume screening.
         with suppress(RedisError):  # keep the Twilio error (502 / empty TwiML); the relay's grace bound still applies
             await publish_call(machine, sid, await machine.cancel_transfer(sid))
@@ -226,7 +261,8 @@ async def hangup_call(machine, sid):
 async def senior_digit(machine, sid, digits):
     """Senior's keypad on a bridged call. Exactly "9" pulls the caller back to the relay (containment) and drops
     the senior's leg; any other input, or a 9 when not bridged, is ignored. Code decides; no model is involved.
-    ponytail: no route yet. The digit source (coach leg or fallback) is ADR-020's open question; wire it there."""
+    Called by the whisper coach leg's DTMF (whisper_bridge, ADR-027); whether that leg receives the senior's digits
+    is unproven live (ADR-020)."""
     if digits != "9":
         return False
     try:
@@ -236,12 +272,9 @@ async def senior_digit(machine, sid, digits):
     log.info("event=senior_escalated call_ref=%s", call_ref(sid))
     with suppress(RedisError):
         await publish_call(machine, sid, snapshot)
-    root = ET.Element("Response")
-    connect = ET.SubElement(root, "Connect")
-    ET.SubElement(connect, "ConversationRelay", url=relay_url(), interruptible="speech", dtmfDetection="true")
     try:
         # Replacing the caller's TwiML ends the <Dial>, which removes the senior. Idempotent, so 2 attempts.
-        await twilio_call(update_call, sid, twiml=ET.tostring(root, encoding="unicode"), attempts=2)
+        await twilio_call(update_call, sid, twiml=relay_twiml(), attempts=2)
     except TwilioCallError:
         pass  # state is already CONTAINMENT; the senior can still hang up, and the family is still alerted
     if os.getenv("CAREGIVER_PHONE_NUMBER"):

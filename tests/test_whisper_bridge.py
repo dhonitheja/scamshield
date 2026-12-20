@@ -1,0 +1,246 @@
+"""Guardian Whisper bridge (ADR-027): conference transfer, senior and coach legs, coach socket. Twilio is mocked."""
+
+import re
+from unittest.mock import Mock
+
+import pytest
+from fakeredis.aioredis import FakeRedis
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+from twilio.request_validator import RequestValidator
+
+from backend.app import twilio_webhooks as hooks
+from backend.app import whisper_bridge as bridge
+from backend.app.classifier import POLICY_VERSION, Category, Classification, Signal
+from backend.app.main import app
+from backend.app.state_machine import CallState, CallStateMachine
+from backend.app.whisper import TEMPLATES
+
+ORIGIN = "https://demo.test"
+CALLER = "CA" + "1" * 32
+SENIOR = "CA" + "2" * 32
+COACH_LEG = "CA" + "4" * 32
+CONF = "CF" + "3" * 32
+WS = "wss://demo.test/ws/whisper"
+
+
+def sign(url, fields=None):
+    return {"X-Twilio-Signature": RequestValidator("secret").compute_signature(url, fields or {})}
+
+
+def classified(category, quote):
+    async def classify(turn_id, turns):
+        signal = Signal(category=category, quote=quote, turn_id=turn_id)
+        return Classification(turn_id=turn_id, policy_version=POLICY_VERSION, uncertainty_note="", signals=[signal])
+
+    return classify
+
+
+@pytest.fixture
+def env(monkeypatch):
+    for key, value in {
+        "PUBLIC_BASE_URL": ORIGIN,
+        "TWILIO_AUTH_TOKEN": "secret",
+        "TWILIO_PHONE_NUMBER": "+14155550001",
+        "SENIOR_PHONE_NUMBER": "+14155550003",
+        "WHISPER_BRIDGE": "1",
+        "COACH_SIP_URI": "sip:coach@scamshield.sip.twilio.com",
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("CAREGIVER_PHONE_NUMBER", raising=False)
+    machine = CallStateMachine(FakeRedis())
+    monkeypatch.setattr(CallStateMachine, "from_env", lambda: machine)
+    update, create = Mock(), Mock(return_value=SENIOR)
+    monkeypatch.setattr(hooks, "update_call", update)
+    monkeypatch.setattr(bridge, "create_participant", create)
+    with TestClient(app) as client:
+        call = client.portal.call
+
+        async def transferred():
+            await machine.start(CALLER)
+            await machine.apply_risk(CALLER, await machine.begin_turn(CALLER), 10)
+            await hooks.transfer_call(machine, CALLER, await machine.issue_approval(CALLER))
+
+        async def state():
+            return (await machine.snapshot(CALLER)).state
+
+        def post(path, fields, query=""):
+            return client.post(path + query, data=fields, headers=sign(f"{ORIGIN}{path}{query}", fields))
+
+        yield {
+            "client": client,
+            "machine": machine,
+            "call": call,
+            "post": post,
+            "update": update,
+            "create": create,
+            "transfer": lambda: call(transferred),
+            "state": lambda: call(state),
+        }
+
+
+def room_of(env):
+    return re.search(r"<Conference[^>]*>([0-9a-f]{32})</Conference>", env["update"].call_args.kwargs["twiml"])[1]
+
+
+def join(env, room, label, sid):
+    fields = {
+        "FriendlyName": room,
+        "StatusCallbackEvent": "participant-join",
+        "ParticipantLabel": label,
+        "CallSid": sid,
+        "ConferenceSid": CONF,
+    }
+    return env["post"]("/twilio/conference", fields)
+
+
+def setup(ws, room):
+    ws.send_json({"type": "setup", "callSid": COACH_LEG, "customParameters": {"room": room}})
+
+
+def test_flag_off_keeps_cold_dial_and_closes_routes(env, monkeypatch):
+    monkeypatch.delenv("WHISPER_BRIDGE")
+    env["transfer"]()
+    twiml = env["update"].call_args.kwargs["twiml"]
+    assert "<Dial>+14155550003</Dial>" in twiml and "Conference" not in twiml
+    for path in ("/twilio/conference", "/twilio/senior-leg", "/twilio/whisper"):
+        assert env["post"](path, {"CallSid": CALLER}).status_code == 404
+    with pytest.raises(WebSocketDisconnect), env["client"].websocket_connect("/ws/whisper", headers=sign(WS)):
+        pass
+
+
+def test_transfer_puts_caller_in_opaque_room(env):
+    env["transfer"]()
+    twiml = env["update"].call_args.kwargs["twiml"]
+    room = room_of(env)
+    assert 'participantLabel="caller"' in twiml and 'endConferenceOnExit="true"' in twiml
+    assert "+14155550003" not in twiml  # the senior is dialed only after the caller joins
+    assert env["call"](bridge.caller_for, env["machine"], room) == CALLER
+    assert env["state"]() == CallState.APPROVED_TRANSFER
+
+
+def test_failed_transfer_forgets_room(env):
+    env["update"].side_effect = RuntimeError("twilio down")
+    with pytest.raises(hooks.TwilioCallError):
+        env["transfer"]()
+    assert env["state"]() == CallState.SCREENING
+    assert env["call"](env["machine"].redis.keys, hooks.ROOM_PREFIX + "*") == []
+
+
+def test_caller_join_dials_senior_once(env):
+    env["transfer"]()
+    room = room_of(env)
+    for _ in range(2):  # Twilio retries a callback: the senior is still dialed once
+        assert join(env, room, "caller", CALLER).status_code == 204
+    [call] = env["create"].call_args_list
+    assert call.args == (CONF,) and call.kwargs["label"] == "senior" and call.kwargs["to"] == "+14155550003"
+    assert call.kwargs["status_callback"] == f"{ORIGIN}/twilio/senior-leg?room={room}"
+
+
+def test_unknown_room_or_wrong_caller_does_nothing(env):
+    env["transfer"]()
+    join(env, room_of(env), "caller", "CA" + "f" * 32)
+    join(env, "0" * 32, "caller", CALLER)
+    join(env, "../etc", "senior", SENIOR)
+    env["create"].assert_not_called()
+
+
+def test_senior_join_adds_coach_only_the_senior_hears(env):
+    env["transfer"]()
+    room = room_of(env)
+    join(env, room, "senior", SENIOR)
+    join(env, room, "senior", SENIOR)
+    [call] = env["create"].call_args_list
+    assert call.kwargs["coaching"] is True and call.kwargs["call_sid_to_coach"] == SENIOR
+    assert call.kwargs["to"] == f"sip:coach@scamshield.sip.twilio.com?X-Room={room}"
+
+
+def test_coach_failure_or_bad_sip_uri_leaves_call_running(env, monkeypatch):
+    env["transfer"]()
+    room = room_of(env)
+    env["create"].side_effect = RuntimeError("twilio down")
+    assert join(env, room, "senior", SENIOR).status_code == 204
+    assert env["state"]() == CallState.APPROVED_TRANSFER
+    env["create"].reset_mock()
+    monkeypatch.setenv("COACH_SIP_URI", "sip:coach@x.test;transport=tcp")  # rejected format
+    env["call"](env["machine"].redis.delete, f"{hooks.ROOM_PREFIX}{room}:coach")
+    join(env, room, "senior", SENIOR)
+    env["create"].assert_not_called()
+
+
+def test_senior_dial_failure_returns_caller_to_screening(env):
+    env["transfer"]()
+    env["create"].side_effect = RuntimeError("twilio down")
+    join(env, room_of(env), "caller", CALLER)
+    assert env["state"]() == CallState.SCREENING
+    assert "wss://demo.test/ws/relay" in env["update"].call_args.kwargs["twiml"]
+
+
+def test_unanswered_senior_resumes_screening_once(env):
+    env["transfer"]()
+    room = room_of(env)
+    assert env["post"]("/twilio/senior-leg", {"CallStatus": "completed"}, f"?room={room}").status_code == 204
+    assert env["state"]() == CallState.APPROVED_TRANSFER  # a normal hang-up is not a resume
+    for _ in range(2):
+        env["post"]("/twilio/senior-leg", {"CallStatus": "no-answer"}, f"?room={room}")
+    assert env["state"]() == CallState.SCREENING
+    assert env["update"].call_count == 2  # the transfer, then one return to the relay
+
+
+def test_unsigned_callbacks_rejected(env):
+    assert env["client"].post("/twilio/conference", data={"FriendlyName": "0" * 32}).status_code == 403
+    assert env["client"].post("/twilio/whisper", data={"SipHeader_X-Room": "0" * 32}).status_code == 403
+
+
+def test_sip_webhook_connects_relay_only_for_wellformed_room(env):
+    good = env["post"]("/twilio/whisper", {"SipHeader_X-Room": "a" * 32}).text
+    assert f'url="{WS}"' in good and f'name="room" value="{"a" * 32}"' in good
+    bad = env["post"]("/twilio/whisper", {"SipHeader_X-Room": "<x>"}).text
+    assert "<Hangup" in bad and "ConversationRelay" not in bad
+
+
+def test_coach_socket_refuses_bad_signature_and_unknown_room(env):
+    with (
+        pytest.raises(WebSocketDisconnect),
+        env["client"].websocket_connect("/ws/whisper", headers={"X-Twilio-Signature": "bad"}),
+    ):
+        pass
+    with env["client"].websocket_connect("/ws/whisper", headers=sign(WS)) as ws:
+        setup(ws, "0" * 32)
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_json()
+
+
+def test_coach_whispers_fixed_template_never_caller_text(env, monkeypatch):
+    env["transfer"]()
+    monkeypatch.setattr(bridge, "classify_turn", classified(Category.PAYMENT, "buy gift cards"))
+    with env["client"].websocket_connect("/ws/whisper", headers=sign(WS)) as ws:
+        setup(ws, room_of(env))
+        ws.send_json({"type": "prompt", "voicePrompt": "Grandma, buy gift cards, code 123456", "last": True})
+        msg = ws.receive_json()
+    assert msg["token"] == TEMPLATES[Category.PAYMENT]
+    assert "Grandma" not in msg["token"] and "123456" not in msg["token"]
+    assert env["state"]() == CallState.APPROVED_TRANSFER  # whispers never change the score or the call
+
+
+def test_coach_ignores_ungrounded_signal(env, monkeypatch):
+    env["transfer"]()
+    # The model claims a quote the turn does not contain: verify() drops it, so nothing plays.
+    monkeypatch.setattr(bridge, "classify_turn", classified(Category.CREDENTIALS, "read me your PIN"))
+    monkeypatch.setattr(bridge, "COACH_SECONDS", 0.5)
+    with env["client"].websocket_connect("/ws/whisper", headers=sign(WS)) as ws:
+        setup(ws, room_of(env))
+        ws.send_json({"type": "prompt", "voicePrompt": "how is the weather", "last": True})
+        assert ws.receive_json() == {"type": "end"}
+
+
+def test_coach_dtmf_nine_hands_caller_to_containment(env):
+    env["transfer"]()
+    with env["client"].websocket_connect("/ws/whisper", headers=sign(WS)) as ws:
+        setup(ws, room_of(env))
+        ws.send_json({"type": "dtmf", "digit": "9"})
+        ws.send_json({"type": "dtmf", "digit": "9"})  # repeated 9 does nothing more
+        ws.send_json({"type": "dtmf", "digit": "5"})
+    assert env["state"]() == CallState.CONTAINMENT
+    assert "wss://demo.test/ws/relay" in env["update"].call_args.kwargs["twiml"]
+    assert env["update"].call_count == 2

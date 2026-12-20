@@ -1,0 +1,253 @@
+"""Guardian Whisper bridge (ADR-027). Off unless WHISPER_BRIDGE=1 (fail closed: every route 404s / closes 1008).
+
+Flow: transfer_call puts the caller in an opaque room (label `caller`). On the caller's join, this dials the senior
+into the room (label `senior`). On the senior's join, it adds a coach leg (`Coaching`, only the senior hears it) whose
+SIP Domain voice URL (/twilio/whisper) connects ConversationRelay to /ws/whisper. That socket classifies what it
+hears and plays only fixed `whisper.TEMPLATES` lines chosen by `whisper.decide`; a keypad 9 runs `senior_digit`.
+The model never controls the call and caller text never enters a whisper. No recording.
+
+UNPROVEN LIVE (ADR-020): that the SIP coach leg carries audio both ways, that `X-Room` reaches the SIP webhook, and
+that the coach leg receives the senior's DTMF. A failed coach join leaves the call running (IDEA.md section 6).
+"""
+
+import asyncio
+import logging
+import os
+import re
+import time
+from contextlib import suppress
+from xml.etree import ElementTree as ET
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from redis.exceptions import RedisError
+
+from . import twilio_webhooks as hooks
+from .classifier import classify_turn, verify
+from .config import public_origin
+from .events import publish_call
+from .logging_setup import call_ref
+from .security import require_twilio_form, valid_ws_signature
+from .state_machine import CALL_STATE_TTL_SECONDS, CallState, CallStateMachine
+from .whisper import TEMPLATES, decide
+from .ws_relay import clean_prompt
+
+router = APIRouter(prefix="/twilio", dependencies=[Depends(require_twilio_form)])
+ws_router = APIRouter()
+log = logging.getLogger(__name__)
+
+ROOM_RE = re.compile(r"[0-9a-f]{32}")
+SID_RE = re.compile(r"CA[0-9a-fA-F]{32}")
+SIP_RE = re.compile(r"sip:[A-Za-z0-9._-]+@[A-Za-z0-9.-]+")  # no params or headers: X-Room is the only one we add
+SENIOR_RING_SECONDS = 30
+COACH_SECONDS = 3600  # Twilio TimeLimit on the coach leg and the socket's own hard cap
+SETUP_SECONDS = 15
+MAX_ASSESSMENTS = 3  # in-flight classifier calls per coach socket; extra final prompts are skipped
+NOT_ANSWERED = frozenset({"no-answer", "busy", "failed", "canceled"})
+
+
+def enabled() -> bool:
+    return hooks.whisper_bridge_on()
+
+
+def whisper_url() -> str:
+    return "wss://" + public_origin().removeprefix("https://") + "/ws/whisper"
+
+
+def create_participant(conference_sid, **kw):
+    return hooks.client().conferences(conference_sid).participants.create(**kw).call_sid
+
+
+async def caller_for(machine, room):
+    if not ROOM_RE.fullmatch(room):
+        return None
+    raw = await machine.redis.get(hooks.ROOM_PREFIX + room)
+    return raw.decode() if isinstance(raw, bytes) else raw
+
+
+async def once(machine, room, leg):
+    """True the first time `leg` is claimed for this room: Twilio may deliver a join callback more than once."""
+    return bool(await machine.redis.set(f"{hooks.ROOM_PREFIX}{room}:{leg}", "1", nx=True, ex=CALL_STATE_TTL_SECONDS))
+
+
+async def resume_screening(machine, room):
+    """The senior never joined: send the caller back to the screening relay. GETDEL makes it run once per room."""
+    raw = await machine.redis.getdel(hooks.ROOM_PREFIX + room)
+    caller = raw.decode() if isinstance(raw, bytes) else raw
+    if not caller:
+        return
+    try:
+        snapshot = await machine.cancel_transfer(caller)
+    except (KeyError, RedisError):
+        return
+    if snapshot.state in (CallState.MESSAGE_CLOSED, CallState.CONTAINMENT):
+        return  # caller hung up or the senior already pressed 9
+    log.info("event=bridge_unanswered call_ref=%s", call_ref(caller))
+    with suppress(RedisError):
+        await publish_call(machine, caller, snapshot)
+    with suppress(hooks.TwilioCallError):
+        await hooks.twilio_call(hooks.update_call, caller, twiml=hooks.relay_twiml(), attempts=2)
+
+
+async def add_senior(machine, room, conference_sid):
+    try:
+        await hooks.twilio_call(
+            create_participant,
+            conference_sid,
+            from_=hooks.phone("TWILIO_PHONE_NUMBER"),
+            to=hooks.phone("SENIOR_PHONE_NUMBER"),
+            label="senior",
+            end_conference_on_exit=True,
+            beep="false",
+            timeout=SENIOR_RING_SECONDS,
+            status_callback=f"{public_origin()}/twilio/senior-leg?room={room}",
+            status_callback_event=["completed"],
+        )
+    except (hooks.TwilioCallError, RuntimeError):
+        await resume_screening(machine, room)
+
+
+async def add_coach(room, conference_sid, senior_sid):
+    uri = os.getenv("COACH_SIP_URI", "")
+    if not SIP_RE.fullmatch(uri) or not SID_RE.fullmatch(senior_sid):
+        log.warning("event=coach_skipped reason=unconfigured")
+        return
+    try:
+        await hooks.twilio_call(
+            create_participant,
+            conference_sid,
+            from_=hooks.phone("TWILIO_PHONE_NUMBER"),
+            to=f"{uri}?X-Room={room}",
+            label="coach",
+            coaching=True,
+            call_sid_to_coach=senior_sid,
+            beep="false",
+            time_limit=COACH_SECONDS,
+        )
+    except (hooks.TwilioCallError, RuntimeError):
+        log.warning("event=coach_failed")  # the bridged call goes on without the coach
+
+
+@router.post("/conference", status_code=204)
+async def conference(request: Request) -> Response:
+    if not enabled():
+        raise HTTPException(404)
+    fields = await request.form()
+    room = str(fields.get("FriendlyName", ""))
+    event, label = fields.get("StatusCallbackEvent"), fields.get("ParticipantLabel")
+    conference_sid, participant = str(fields.get("ConferenceSid", "")), str(fields.get("CallSid", ""))
+    machine = CallStateMachine.from_env()
+    try:
+        caller = await caller_for(machine, room)
+        if caller is None:
+            pass  # a room we did not open (or already resumed): never acted on
+        elif event == "participant-join" and label == "caller" and participant == caller:
+            if await once(machine, room, "senior"):
+                await add_senior(machine, room, conference_sid)
+        elif event == "participant-join" and label == "senior":
+            if await once(machine, room, "coach"):
+                await add_coach(room, conference_sid, participant)
+        elif event == "conference-end":
+            await machine.redis.delete(hooks.ROOM_PREFIX + room)
+    finally:
+        await machine.aclose()
+    return Response(status_code=204)
+
+
+@router.post("/senior-leg", status_code=204)
+async def senior_leg(request: Request, room: str = "") -> Response:
+    if not enabled():
+        raise HTTPException(404)
+    fields = await request.form()
+    if fields.get("CallStatus") in NOT_ANSWERED and ROOM_RE.fullmatch(room):
+        machine = CallStateMachine.from_env()
+        try:
+            await resume_screening(machine, room)
+        finally:
+            await machine.aclose()
+    return Response(status_code=204)
+
+
+@router.post("/whisper")
+async def whisper_voice(request: Request) -> Response:
+    """Voice URL of the SIP Domain the coach leg dials. Only a well-formed room gets ConversationRelay."""
+    if not enabled():
+        raise HTTPException(404)
+    fields = await request.form()
+    room = str(fields.get("SipHeader_X-Room", ""))
+    twiml = ET.Element("Response")
+    if ROOM_RE.fullmatch(room):
+        connect = ET.SubElement(twiml, "Connect")
+        relay = ET.SubElement(
+            connect, "ConversationRelay", url=whisper_url(), interruptible="none", dtmfDetection="true"
+        )
+        ET.SubElement(relay, "Parameter", name="room", value=room)
+    else:
+        ET.SubElement(twiml, "Hangup")
+    return Response(ET.tostring(twiml, encoding="utf-8"), media_type="application/xml")
+
+
+async def categories_for(turn_id, turns):
+    """Verified categories only; a failed classifier call means no whisper, never a guess."""
+    try:
+        result = verify(await classify_turn(turn_id, turns), turn_id, turns)
+    except Exception as exc:
+        log.warning("event=assessment_failed channel=whisper error_class=%s", type(exc).__name__)
+        return set()
+    return {signal.category for signal in result.signals}
+
+
+@ws_router.websocket("/ws/whisper")
+async def coach(ws: WebSocket) -> None:
+    if not enabled() or not valid_ws_signature(ws, whisper_url()):
+        log.warning("event=signature_rejected channel=ws")
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    machine = CallStateMachine.from_env()
+    pending: set[asyncio.Task] = set()
+    last_played: dict = {}
+    started = time.monotonic()
+    turn = 0
+
+    async def assess(turn_id, text):
+        found = await categories_for(turn_id, {turn_id: text})
+        # ponytail: CR does not say who is speaking, so nothing queues; code/payment interrupt anyway (ADR-027)
+        choice = decide(found, last_played, time.monotonic(), senior_speaking=False)
+        if choice:
+            category, _ = choice
+            last_played[category] = time.monotonic()
+            log.info("event=whisper_played category=%s", category.value)
+            await ws.send_json({"type": "text", "token": TEMPLATES[category], "last": True, "interruptible": False})
+
+    try:
+        setup = await asyncio.wait_for(ws.receive_json(), SETUP_SECONDS)
+        params = setup.get("customParameters") if isinstance(setup, dict) else None
+        room = params.get("room") if isinstance(params, dict) else None
+        caller = await caller_for(machine, room) if isinstance(room, str) else None
+        if not isinstance(setup, dict) or setup.get("type") != "setup" or not caller:
+            await ws.close(code=1008)
+            return
+        log.info("event=coach_attached call_ref=%s", call_ref(caller))
+        while (left := COACH_SECONDS - (time.monotonic() - started)) > 0:
+            try:
+                msg = await asyncio.wait_for(ws.receive_json(), left)
+            except TimeoutError:
+                break  # hard cap reached: hand the leg back to Twilio below
+            kind = msg.get("type") if isinstance(msg, dict) else None
+            if kind == "dtmf" and msg.get("digit") == "9":
+                await hooks.senior_digit(machine, caller, "9")
+            elif kind == "prompt" and msg.get("last"):
+                pending = {t for t in pending if not t.done()}
+                if len(pending) >= MAX_ASSESSMENTS:
+                    log.warning("event=whisper_skipped reason=busy")
+                    continue
+                turn += 1
+                pending.add(asyncio.create_task(assess(turn, clean_prompt(str(msg.get("voicePrompt", ""))))))
+        await ws.send_json({"type": "end"})
+    except (WebSocketDisconnect, TimeoutError, ValueError, RedisError):
+        pass
+    finally:
+        for task in pending:
+            task.cancel()
+        await machine.aclose()
+        log.info("event=coach_closed turns=%d", turn)
