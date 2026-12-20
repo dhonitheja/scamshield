@@ -123,7 +123,7 @@ async def rose(sid: str, body: RoseRequest, machine=Depends(get_machine)):
 
 
 class SafewordRequest(BaseModel):
-    digits: str
+    digits: object  # any JSON type: set_safeword rejects non-strings, so pydantic never echoes a number back
 
 
 @router.put("/safeword", status_code=204)

@@ -7,6 +7,11 @@ ScamShield needs a **persistent public HTTPS origin**. Twilio signs every webhoo
 - **TLS on a stable domain** for both HTTPS (`/twilio/*`, `/api/*`, `/demo`, `/sandbox/*`) and WSS (`/ws/relay`, `/ws/sandbox`).
 - **Long-lived WebSockets.** A call can last several minutes. Set proxy idle timeouts to at least 5 minutes.
 - **Path, query and `X-Twilio-Signature` passed through unchanged.** The app ignores forwarded host headers on purpose, and it rebuilds the signed URL from `PUBLIC_BASE_URL`.
+- **The real client address must reach the rate limiter.**
+  - Behind a proxy, every request appears to come from the proxy, so each limit would become one shared bucket. Anyone could use it up and lock out real Twilio webhooks.
+  - So set uvicorn's `FORWARDED_ALLOW_IPS` to the proxy's address. `compose.yaml` sets `*`, which is safe only because the port is published on host loopback. Never expose the backend port publicly with that setting.
+  - The proxy must overwrite `X-Forwarded-For`, not pass a client's own value through. Caddy's `reverse_proxy` ignores incoming `X-Forwarded-*` values by default "to prevent spoofing" (https://caddyserver.com/docs/caddyfile/directives/reverse_proxy).
+  - This affects only the limiter. Signatures still use `PUBLIC_BASE_URL`.
 - **One backend instance**, or several that share one Redis. All call state lives in Redis. The rate limiter is per process, so its limits multiply with the instance count.
 - **Redis 7.x** with Streams and `GETDEL`, private to the backend, with persistence off (call state is short-lived and redacted).
 

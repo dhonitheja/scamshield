@@ -17,3 +17,7 @@ Status: Accepted (2026-12-19). Closes the gap noted in ADR-022 (build prompt inv
 - Spoofing: a spoofed `X-Forwarded-For` cannot dodge the limit (not read).
 - Information disclosure: no addresses or paths with SIDs are logged.
 - Tampering / repudiation / elevation: not applicable; the limiter only refuses.
+
+## Amendment (2026-12-19, independent review)
+- Behind a reverse proxy the socket peer is the proxy, so each limit became one global bucket. Unsigned floods could then lock real Twilio webhooks out. The fix: uvicorn now rewrites the client from `X-Forwarded-For` when `FORWARDED_ALLOW_IPS` trusts the proxy. compose.yaml sets `*`, which is safe only with the loopback-published port. The proxy must overwrite incoming `X-Forwarded-For`; Caddy does by default. This supersedes the "not read" line above, but only for deployments that set `FORWARDED_ALLOW_IPS`.
+- A full key table (`MAX_KEYS`) now fails open instead of refusing new clients. A rotating attacker gets a fresh bucket per address anyway, and refusing would lock out Twilio.

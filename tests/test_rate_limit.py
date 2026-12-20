@@ -43,6 +43,8 @@ def test_window_rollover_and_memory_bound(monkeypatch):
     monkeypatch.setattr(rate_limit, "MAX_KEYS", 2)
     assert rate_limit.allowed("a", "/api/", 1) and not rate_limit.allowed("a", "/api/", 1)
     assert rate_limit.allowed("b", "/api/", 1)
-    assert not rate_limit.allowed("c", "/api/", 1)  # table full: new clients wait for the next window
+    # Table full: a new client passes uncounted (fail open), so address rotation can't lock out Twilio.
+    assert rate_limit.allowed("c", "/api/", 1) and rate_limit.allowed("c", "/api/", 1)
+    assert len(rate_limit._counts) == 2 and not rate_limit.allowed("a", "/api/", 1)  # known clients still limited
     clock[0] += rate_limit.WINDOW_SECONDS
     assert rate_limit.allowed("a", "/api/", 1) and rate_limit.allowed("c", "/api/", 1)

@@ -211,7 +211,10 @@ async def telephony_signals(machine, sid, stir, caller, alerts):
 
 
 async def safeword_attempt(machine, sid, digits, alerts):
-    snapshot = await machine.record_safeword_attempt(sid, await machine.check_safeword(digits))
+    tries = await machine.reserve_safeword_try(sid)  # counted before the hash, so rapid '#' gets no extra guesses
+    if tries is None:
+        return
+    snapshot = await machine.record_safeword_attempt(sid, await machine.check_safeword(digits), tries)
     await publish_call(machine, sid, snapshot)
     track(alerts, deliver_alert(machine, sid, snapshot, []))
 

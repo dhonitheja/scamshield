@@ -78,6 +78,11 @@ def reassess(s, pipe, token_key) -> None:
     increased = current > s.current_risk
     s.current_risk = current
     s.peak_risk = max(s.peak_risk, current)
+    if s.state in (CallState.APPROVED_TRANSFER, CallState.MESSAGE_CLOSED):
+        # A late kinship reply or keypad deadline must not un-bridge a transferred call (press 9 needs
+        # APPROVED_TRANSFER) or reopen a closed one; risk is recorded, the state is left alone.
+        pipe.delete(token_key)
+        return
     if increased or s.state != CallState.AWAITING_APPROVAL:
         pipe.delete(token_key)
         s.state = s.risk_state()
@@ -315,13 +320,19 @@ class CallStateMachine:
 
         return await self._update(call_sid, record)
 
-    async def record_safeword_attempt(self, call_sid: str, ok: bool) -> CallSnapshot:
-        def attempt(s, *_):
-            if s.kin_started and s.kin_challenge is None:
-                s.kin_tries += 1
+    async def reserve_safeword_try(self, call_sid: str) -> int | None:
+        """Atomically take one of SAFEWORD_TRIES before any hashing; None once they are used up or decided."""
+
+        def reserve(s, *_):
+            if not s.kin_started or s.kin_challenge is not None or s.kin_tries >= SAFEWORD_TRIES:
+                return None
+            s.kin_tries += 1
             return s.kin_tries
 
-        tries = await self._update(call_sid, attempt)
+        return await self._update(call_sid, reserve)
+
+    async def record_safeword_attempt(self, call_sid: str, ok: bool, tries: int) -> CallSnapshot:
+        """Record the outcome of a try that reserve_safeword_try granted."""
         if ok:
             return await self.record_kinship(call_sid, challenge="pass")
         if tries >= SAFEWORD_TRIES:

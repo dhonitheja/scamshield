@@ -118,10 +118,34 @@ def test_safeword_is_hashed_and_limited_to_two_tries():
         raw = repr(await m.redis.hgetall("scamshield:safeword"))
         assert "246810" not in raw
         assert not await m.check_safeword("000000") and await m.check_safeword("246810")
-        s = await m.record_safeword_attempt("A", False)
+        tries = await m.reserve_safeword_try("A")
+        s = await m.record_safeword_attempt("A", False, tries)
         assert s.kin_challenge is None
-        s = await m.record_safeword_attempt("A", False)
+        tries = await m.reserve_safeword_try("A")
+        assert await m.reserve_safeword_try("A") is None  # a rapid third '#' is refused before any hashing
+        s = await m.record_safeword_attempt("A", False, tries)
         assert s.kin_challenge == "fail"
+        assert await m.reserve_safeword_try("A") is None
+
+    run(scenario())
+
+
+# Review finding: a late IMPOSTOR SMS or keypad deadline used to rewrite APPROVED_TRANSFER to REVIEW, so press 9
+# could not fire, the relay teardown closed the bridged call, and a second approval could be issued.
+def test_late_kinship_result_keeps_a_bridged_call_bridged():
+    async def scenario():
+        m, go = kin_machine()
+        await go()
+        turn = await m.begin_turn("A")
+        await m.apply_risk("A", turn, 0)
+        assert await m.approve_transfer("A", await m.issue_approval("A"), authenticated=True)
+        s = await m.record_kinship("A", reply="IMPOSTOR")
+        assert s.state == CallState.APPROVED_TRANSFER and s.peak_risk == 70  # risk recorded, state kept
+        with pytest.raises(ValueError):
+            await m.issue_approval("A")
+        await m._update("A", lambda s, *_: setattr(s, "kin_deadline", time.time() - 1))
+        await m.expire_kinship("A")
+        assert (await m.escalate("A")).state == CallState.CONTAINMENT  # press 9 still works
 
     run(scenario())
 

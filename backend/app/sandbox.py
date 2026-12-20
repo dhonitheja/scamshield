@@ -144,12 +144,16 @@ async def challenge():
 @router.post("/sandbox/call", status_code=202)
 async def request_call(body: CallRequest):
     require_enabled()
-    if body.scenario not in SCENARIOS or not E164.fullmatch(body.phone) or body.phone not in allowlist():
-        raise HTTPException(403, "This number is not enabled for the demo")  # never reveals the allowlist
+    denied = HTTPException(403, "This number is not enabled for the demo")  # same answer for every refusal
+    if body.scenario not in SCENARIOS or not E164.fullmatch(body.phone):
+        raise denied
     machine = CallStateMachine.from_env()
     try:
+        # Proof of work first: otherwise a free nonce would tell 403 (not listed) from 400 (listed) apart.
         if not await machine.redis.getdel("scamshield:pow:" + body.nonce) or not pow_ok(body.nonce, body.solution):
             raise HTTPException(400, "Challenge failed, reload and try again")
+        if body.phone not in allowlist():
+            raise denied
         if not await machine.redis.set(number_key(body.phone), "1", nx=True, ex=3600):
             raise HTTPException(429, "One demo call per number per hour")
         hour = "scamshield:sandbox:hour:" + str(int(time.time() // 3600))

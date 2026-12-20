@@ -68,6 +68,14 @@ def test_unlisted_number_bad_format_or_unknown_scenario_refused(demo, number, sc
     assert demo.placed == []
 
 
+# Review finding: the allowlist was checked before the proof of work, so a free nonce told listed (400) from
+# unlisted (403). Without a solved challenge every number now gets the same 400.
+def test_allowlist_not_probeable_without_proof_of_work(demo):
+    for number in (JUDGE, "+12025550199"):
+        assert ask(demo.client, number, nonce_solution=("never-issued", "0")).status_code == 400
+    assert demo.placed == []
+
+
 def test_proof_of_work_is_checked_and_single_use(demo):
     nonce, solution = solved(demo.client)
     assert ask(demo.client, nonce_solution=(nonce, "not-it")).status_code == 400  # wrong answer burns the nonce

@@ -25,6 +25,16 @@ _TOKEN = rf"(?:(?:double|triple)\s+(?:{_ONES}|\d)|{_TEENS}|{_TENS}|{_ONES}|\d+)"
 _SEP = r"[\s,./-]+"
 _SPOKEN_RUN = re.compile(rf"\b{_TOKEN}(?:{_SEP}{_TOKEN})*\b", re.IGNORECASE)
 _THOUSANDS = re.compile(r"\d{1,3}(?:,\d{3})+")
+_CURRENCY_BEFORE = re.compile(r"[$€£]\s*$")
+_CURRENCY_AFTER = re.compile(r"\s*(?:dollars?|bucks|euros?|pounds?|usd)\b", re.IGNORECASE)
+
+
+def _is_amount(match: re.Match[str]) -> bool:
+    """A comma-grouped number counts as money only with a currency marker beside it; otherwise it may be a code."""
+    text = match.string
+    return bool(_CURRENCY_BEFORE.search(text[: match.start()]) or _CURRENCY_AFTER.match(text, match.end()))
+
+
 _ZERO_WIDTH = re.compile("[\u200b-\u200f\u2060\ufeff]")
 _EMAIL = re.compile(r"[\w.+%-]+@[\w.-]+\.[\w-]+")
 log = logging.getLogger(__name__)
@@ -53,7 +63,7 @@ def _digits_in(run: str) -> int:
 
 def _mask_spoken(match: re.Match[str]) -> str:
     run = match.group()
-    if _THOUSANDS.fullmatch(run):  # an amount like 4,500,000 is not a code
+    if _THOUSANDS.fullmatch(run) and _is_amount(match):  # "$4,500,000" stays readable; "code 123,456" does not
         return run
     return "[redacted]" if _digits_in(run) >= 4 else run
 

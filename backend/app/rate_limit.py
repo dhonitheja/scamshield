@@ -1,8 +1,12 @@
 """Per-client fixed-window rate limit for every public route group (HTTP and the WebSocket handshake).
 
 ponytail: in-process counters. One uvicorn worker is the deployment; with N workers each allows the limit, so move
-the counters to Redis (INCR + EXPIRE) if that changes. The client is the socket peer: forwarded headers are
-ignored on purpose (config.py), so behind a proxy or tunnel the limit is shared by everyone behind it.
+the counters to Redis (INCR + EXPIRE) if that changes.
+
+The key is `scope["client"]`. Behind a reverse proxy that address is the proxy, which would make each limit one
+global bucket: an attacker could spend it and lock real Twilio webhooks out. So deployments behind a proxy must
+let uvicorn rewrite the client from X-Forwarded-For (`FORWARDED_ALLOW_IPS`, set in compose.yaml; see
+docs/DEPLOY.md). That only affects the limiter key: signatures and TwiML still use PUBLIC_BASE_URL (config.py).
 """
 
 import logging
@@ -17,7 +21,7 @@ LIMITS = {
     "/sandbox/": 10,
     "/demo": 30,
 }  # requests per window per client address
-MAX_KEYS = 10_000  # memory bound: unseen clients past this are refused until the window rolls over
+MAX_KEYS = 10_000  # memory bound: unseen clients past this pass uncounted until the window rolls over
 
 _window = 0
 _counts: dict[tuple[str, str], int] = {}
@@ -31,7 +35,9 @@ def allowed(client: str, group: str, limit: int) -> bool:
         _counts.clear()
     key = (client, group)
     if key not in _counts and len(_counts) >= MAX_KEYS:
-        return False
+        # Fail open: refusing would let address rotation lock out Twilio. A new address gets a fresh bucket anyway,
+        # so passing it uncounted grants a rotating attacker nothing extra.
+        return True
     _counts[key] = _counts.get(key, 0) + 1
     return _counts[key] <= limit
 

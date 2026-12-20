@@ -65,6 +65,6 @@ async def coach(ws: WebSocket) -> None:
             elif kind == "error":
                 log.warning("event=coach_error")
         await ws.send_json({"type": "end"})
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, ValueError):  # ValueError: a non-JSON frame
         pass
     log.info("event=coach_closed heard=%d seconds=%.1f", heard, time.monotonic() - started)

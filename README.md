@@ -22,7 +22,7 @@ The judge sandbox calls your phone (allowlisted numbers only, one call per numbe
 | **Tech-support remote access** | "Your computer is sending us virus alerts…", then "download AnyDesk" and gift-card fees | Banks never ask you to install apps; pressure means scam; gift cards are scams |
 | **Grandson in trouble** | "Grandma? It's me. I'm in trouble…", then secrecy, bail in gift cards and hurry | Real officials never demand secrecy; gift cards are scams; pressure means scam. On the real number, a family claim also starts the kinship check below |
 
-On the real screening number, the same pressure moves the call to **Review** (clarifying questions, a liveness phrase, one caregiver SMS) or **Containment** (fixed neutral line, urgent SMS, the call ends within 60 s).
+On the real screening number, the same pressure moves the call to **Review** (clarifying questions, a liveness phrase, one caregiver SMS) or **Containment** (fixed neutral line, urgent SMS, the call auto-ends after about 45 s unless the caregiver starts the 60 s containment agent).
 
 ## How it works
 
@@ -48,7 +48,7 @@ flowchart LR
 3. **Score in code.** Fixed weights add up to a risk score. Telephony signals feed in too: failed STIR/SHAKEN attestation +15, non-fixed VoIP +10.
    - **Screening (0–39):** normal conversation.
    - **Review (40–69):** fixed clarifying line, a 3-word liveness phrase to repeat, and one caregiver SMS.
-   - **Containment (peak ≥70):** permanent. The caller hears a neutral line, the caregiver gets an urgent SMS, and the call ends within 60 s.
+   - **Containment (peak ≥70):** permanent. The caller hears a neutral line, the caregiver gets an urgent SMS, and the call auto-ends after `DISCONNECT_DELAY_SECONDS` (default 45 s). The caregiver can instead start a neutral containment agent, capped at 60 s in code.
 4. **Kinship check.** A caller claiming to be family triggers an SMS to the caregiver (`YES <code>` / `IMPOSTOR <code>`) and, if a safe word is set, a keypad challenge. IMPOSTOR +50, failed challenge +25, YES plus a correct safe word −40. A cloned voice alone isn't enough.
 5. **Caregiver decides.** They watch a live, redacted transcript on the dashboard or reply by SMS. A transfer needs a fresh single-use token bound to that call.
 
@@ -71,7 +71,7 @@ All of ScamShield was built during the hackathon window. The repo starts on Dec 
 - **Dec 19:**
   - Lookup bounded and cached.
   - **Grandma Rose retired** for a neutral containment agent with a 60 s hard cap.
-  - **Guardian Whisper policy** and the **press-9 handler**.
+  - **Guardian Whisper policy** and the **press-9 state transition** (not yet wired to a live digit source; waits on the bridge).
   - **Liveness phrase**, and a dashboard safe-word form.
   - **Rate limiting** on every public endpoint.
   - **Judge sandbox**.
@@ -131,7 +131,7 @@ backend/app/
   ws_relay.py         per-call ConversationRelay loop, kinship, liveness, auto-disconnect
   classifier.py       Claude evidence extraction and quote verification
   state_machine.py    Redis WATCH/MULTI call state, approval tokens, alert limits
-  twilio_webhooks.py  voice, status and SMS webhooks; Lookup; transfers; press 9
+  twilio_webhooks.py  voice, status and SMS webhooks; Lookup; transfers; press-9 transition (no route yet)
   whisper.py          Guardian Whisper policy (templates, priority, cooldown)
   sandbox.py          judge demo: proof of work, allowlist, scripted scammer
   dashboard_api.py    authenticated SSE stream, caregiver controls, safe word

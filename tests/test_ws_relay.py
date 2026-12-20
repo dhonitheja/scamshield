@@ -212,9 +212,17 @@ def test_spoken_and_comma_separated_codes_redacted(spoken):
     assert redact(f"The code is {spoken}.") == "The code is [redacted]."
 
 
-@pytest.mark.parametrize("text", ["one or two questions", "one two three", "$4,500,000", "no one, two people"])
+@pytest.mark.parametrize(
+    "text", ["one or two questions", "one two three", "$4,500,000", "no one, two people", "4,500 dollars"]
+)
 def test_short_number_word_runs_stay_readable(text):
     assert redact(text) == text
+
+
+# Review finding: comma-grouped codes without a currency marker were exempted as "amounts".
+@pytest.mark.parametrize("text", ["my code is 123,456", "pin 1,234", "the OTP is 987,654 thanks"])
+def test_comma_grouped_codes_without_currency_are_redacted(text):
+    assert "[redacted]" in redact(text) and not any(ch.isdigit() for ch in redact(text))
 
 
 def test_anthropic_client_shared_per_process(monkeypatch):
