@@ -286,8 +286,33 @@ async def transfer_call(machine, sid, token):
         with suppress(RedisError):  # keep the Twilio error (502 / empty TwiML); the relay's grace bound still applies
             await publish_call(machine, sid, await machine.cancel_transfer(sid))
         raise
+    snapshot = None
     with suppress(RedisError):  # the call is already transferred; a dashboard publish failure must not 500
-        await publish_call(machine, sid, await machine.snapshot(sid))
+        snapshot = await machine.snapshot(sid)
+        await publish_call(machine, sid, snapshot)
+    if snapshot is not None and room is None:
+        await notify_senior(snapshot)
+
+
+# Fallback B (ADR-020): with no live coach leg, the senior gets one fixed safety text as the cold <Dial> starts.
+# Templated by band; never carries caller text.
+SENIOR_NOTICE = {
+    "review": "ScamShield: this caller was flagged for review. Never share codes or send money. Hang up if unsure.",
+    "clear": "ScamShield: caller screened. Even so, never share codes or send money on a call.",
+}
+
+
+def send_senior_sms(body):
+    client().messages.create(from_=phone("TWILIO_PHONE_NUMBER"), to=phone("SENIOR_PHONE_NUMBER"), body=body)
+
+
+async def notify_senior(snapshot):
+    if os.getenv("SENIOR_TRANSFER_SMS") != "1":
+        return
+    try:
+        await twilio_call(send_senior_sms, SENIOR_NOTICE["review" if snapshot.current_risk >= 40 else "clear"])
+    except Exception as exc:  # best effort: the transfer already happened
+        log.error("event=senior_notice_failed error_class=%s", type(exc).__name__)
 
 
 async def hangup_call(machine, sid):
@@ -306,11 +331,17 @@ async def senior_digit(machine, sid, digits):
     is unproven live (ADR-020)."""
     if digits != "9":
         return False
+    return await contain_bridged(machine, sid, by="senior")
+
+
+async def contain_bridged(machine, sid, *, by):
+    """Pull a bridged caller back to the relay in permanent containment, dropping the senior. `by` is "senior"
+    (keypad 9) or "caregiver" (dashboard Contain, fallback B). False when the call is not bridged."""
     try:
         snapshot = await machine.escalate(sid)
     except (KeyError, ValueError):
         return False  # not bridged, unknown, or already escalated: a repeated 9 does nothing
-    log.info("event=senior_escalated call_ref=%s", call_ref(sid))
+    log.info("event=call_contained call_ref=%s by=%s", call_ref(sid), by)
     with suppress(RedisError):
         await publish_call(machine, sid, snapshot)
     try:
@@ -318,7 +349,7 @@ async def senior_digit(machine, sid, digits):
         await twilio_call(update_call, sid, twiml=relay_twiml(), attempts=2)
     except TwilioCallError:
         pass  # state is already CONTAINMENT; the senior can still hang up, and the family is still alerted
-    if os.getenv("CAREGIVER_PHONE_NUMBER"):
+    if by == "senior" and os.getenv("CAREGIVER_PHONE_NUMBER"):  # the caregiver who pressed Contain already knows
         try:
             code = await issue_code(machine, sid)
             await twilio_call(send_sms, f"Urgent: the senior pressed 9 and left the call. Reply HANGUP {code}.")

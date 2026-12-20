@@ -138,3 +138,21 @@ test("hangup confirms and a 401 during an action signs out", async () => {
   await screen.findByText("Sign in again to control this call.");
   expect(screen.getByLabelText("Caregiver access token")).toBeTruthy();
 });
+
+test("bridged call offers Contain, which redeems its own single-use credential", async () => {
+  routes.token = () => json(200, { token: "c1" });
+  routes.contain = () => json(204);
+  await liveCall({ state: "APPROVED_TRANSFER" });
+  expect(button("Approve transfer").closest("fieldset").disabled).toBe(true);
+  fireEvent.click(button("Contain"));
+  await waitFor(() => expect(toast()).toBe("Caller moved to the containment agent."));
+  expect(requests.filter(r => r.url.startsWith("/api/calls/")).map(r => [r.url, r.body])).toEqual([
+    [`/api/calls/${SID}/token`, { action: "contain" }],
+    [`/api/calls/${SID}/contain`, { token: "c1" }],
+  ]);
+});
+
+test("Contain is only offered while the call is bridged", async () => {
+  await liveCall({ state: "SCREENING" });
+  expect(screen.queryByRole("button", { name: "Contain" })).toBeNull();
+});

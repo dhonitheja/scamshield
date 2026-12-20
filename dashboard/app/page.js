@@ -131,7 +131,7 @@ export default function Dashboard() {
       if (!res.ok) throw new Error({
         409: "This action is no longer available for this call.",
         502: action === "transfer" ? "The phone service could not transfer the call. Screening continues; you can try again."
-                                   : "The phone service did not confirm the hangup. Check the call before trying again.",
+                                   : "The phone service did not confirm the action. Check the call before trying again.",
         503: "The call service is busy. Try again in a moment.",
       }[res.status] || "The call service could not confirm the action.");
       return res;
@@ -143,7 +143,8 @@ export default function Dashboard() {
       } else {
         const credential = await (await post("token", { action })).json();
         await post(action, credential);
-        setNotice(action === "transfer" ? "Transfer approved." : "Hangup confirmed.");
+        setNotice({ transfer: "Transfer approved.", hangup: "Hangup confirmed.",
+                    contain: "Caller moved to the containment agent." }[action]);
       }
     } catch (err) {
       if (!controller.signal.aborted) setNotice(err.message || "Connection interrupted.");
@@ -222,6 +223,11 @@ export default function Dashboard() {
           <button disabled={call.peak_risk < 70} onClick={() => control("rose")}>{call.rose_active ? "Stop containment agent" : "Start containment agent"}</button>
           <button className="danger" onClick={() => control("hangup")}>Hang up</button>
         </fieldset>
+        {call.state === "APPROVED_TRANSFER" && <div className="hint" role="note">
+          <p>Connected to your loved one. If it turns into a scam, Contain pulls the caller back to the containment
+            agent and drops your loved one from the call.</p>
+          <button className="danger" disabled={busy || connection !== "Live"} onClick={() => control("contain")}>Contain</button>
+        </div>}
         {call.peak_risk >= 70 && !terminal(call) && <p className="hint" role="note">
           {call.rose_active ? "The containment agent is on. The call ends when its 60-second limit is reached."
                             : "High risk: this call ends automatically after about 45 seconds (default setting) unless you start the containment agent."}

@@ -32,7 +32,7 @@ Tick each box in order. Steps marked 💲 spend money or contact real phones, so
 - [ ] No secrets in history (gitleaks runs in CI). Untracked local agent files are not committed.
 
 ## Open items (decide or drop before submission)
-- [ ] Guardian Whisper bridge and coach leg: run the ADR-020 spike or take fallback A/B. Otherwise describe Whisper as policy only.
-- [ ] Caller-name mismatch signal: build it or leave it marked not built.
+- [ ] Guardian Whisper bridge and coach leg: run the ADR-020 spike or take fallback A/B. Otherwise describe Whisper as policy only. Fallback B is built (senior text + dashboard Contain) if the spike fails.
+- [x] Caller-name mismatch signal: built (FR-016.4), off unless `LOOKUP_ENABLED=1`.
 - [ ] Liveness is not asked once the state is `AWAITING_APPROVAL` (known gap).
 - [ ] After the hackathon: rotate all secrets, and turn the sandbox off.

@@ -45,6 +45,11 @@ Measure: (a) does the senior hear the coach and the caller not; (b) does the coa
 - B: No live coach. A visible on-screen and SMS-to-senior whisper, plus the caregiver's press-9-equivalent. Judge demo labels the second leg clearly.
 - Deadline: fallback decided by Dec 24 (IDEA.md section 6).
 
+## Fallback B built (2026-12-20, insurance; the spike is still the preferred path)
+- Without a coach leg nothing listens after a cold `<Dial>`, so there is no live whisper. Instead, with `SENIOR_TRANSFER_SMS=1`, `transfer_call` texts the senior one fixed line as the transfer starts (`SENIOR_NOTICE`, chosen by band: REVIEW-level risk or clear). Never in bridge mode, never caller text, best effort (a send failure never undoes the transfer).
+- The caregiver's press-9-equivalent: dashboard **Contain** (`POST /api/calls/{sid}/contain`, bearer `DASHBOARD_TOKEN`, single-use 300 s token bound to the call and to the `contain` action) runs the same `contain_bridged` path as the senior's 9: permanent CONTAINMENT, caller re-bridged to the relay, senior dropped. Valid only while APPROVED_TRANSFER (409 otherwise). No caregiver SMS, since the caregiver acted.
+- No new SMS keyword (avoids carrier opt-out words). Tests: `tests/test_fallback_b.py`, 2 dashboard tests.
+
 ## Threat note (STRIDE)
 - Spoofing: the coach webhook and WebSocket must validate `X-Twilio-Signature` like every Twilio endpoint.
 - Tampering: the model chooses only among approved whisper templates; code decides whether and when (invariant: model has no call control).
