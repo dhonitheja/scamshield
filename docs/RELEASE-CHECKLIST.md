@@ -34,5 +34,5 @@ Tick each box in order. Steps marked 💲 spend money or contact real phones, so
 ## Open items (decide or drop before submission)
 - [ ] Guardian Whisper bridge and coach leg: run the ADR-020 spike or take fallback A/B. Otherwise describe Whisper as policy only. Fallback B is built (senior text + dashboard Contain) if the spike fails.
 - [x] Caller-name mismatch signal: built (FR-016.4), off unless `LOOKUP_ENABLED=1`.
-- [ ] Liveness is not asked once the state is `AWAITING_APPROVAL` (known gap).
+- [x] Liveness is asked (and `CLARIFY` kept) in `AWAITING_APPROVAL` at Review risk (fixed, FR-017.1).
 - [ ] After the hackathon: rotate all secrets, and turn the sandbox off.
