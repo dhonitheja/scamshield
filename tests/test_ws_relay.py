@@ -327,10 +327,11 @@ def test_caller_turn_during_transfer_with_reply_in_flight(client, monkeypatch):
 
 
 # A transfer that never completes (state stuck in APPROVED_TRANSFER) still ends the session after the grace period.
-def test_stuck_transfer_ends_session_after_grace(client, monkeypatch):
+@pytest.mark.parametrize("grace", [0, 0.05])
+def test_stuck_transfer_ends_session_after_grace(client, monkeypatch, grace):
     machine = CallStateMachine(FakeRedis())
     monkeypatch.setattr(CallStateMachine, "from_env", lambda: machine)
-    monkeypatch.setattr(ws_relay, "TRANSFER_GRACE_SECONDS", 0)
+    monkeypatch.setattr(ws_relay, "TRANSFER_GRACE_SECONDS", grace)
 
     async def stream(history):
         yield "Thank you"
@@ -346,7 +347,7 @@ def test_stuck_transfer_ends_session_after_grace(client, monkeypatch):
 
         assert client.portal.call(approve)
         prompt(ws, "first")
-        prompt(ws, "second")
+        # Even a silent caller must not leave a stuck transfer open.
         with pytest.raises(WebSocketDisconnect):
             ws.receive_json()
 

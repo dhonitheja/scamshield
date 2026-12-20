@@ -335,11 +335,18 @@ async def relay(ws: WebSocket) -> None:
         reprompted = False
         transfer_since: float | None = None
         while True:
-            if loop.time() >= control_at or (snapshot.rose_active and time.time() >= snapshot.rose_deadline):
+            transfer_due = transfer_since is not None and loop.time() - transfer_since >= TRANSFER_GRACE_SECONDS
+            if (
+                transfer_due
+                or loop.time() >= control_at
+                or (snapshot.rose_active and time.time() >= snapshot.rose_deadline)
+            ):
                 prior_rose = snapshot.rose_active
                 snapshot = await machine.snapshot(sid)
                 if snapshot.state != CallState.APPROVED_TRANSFER:
                     transfer_since = None  # a later transfer gets its own grace period
+                elif transfer_since is None:
+                    transfer_since = loop.time()
                 if snapshot.kin_deadline and snapshot.kin_challenge is None and time.time() >= snapshot.kin_deadline:
                     snapshot = await machine.expire_kinship(sid) or snapshot
                     track(alerts, deliver_alert(machine, sid, snapshot, []))
@@ -347,6 +354,8 @@ async def relay(ws: WebSocket) -> None:
                     ended = True  # closed elsewhere (hangup_call logs it) or superseded
                     await ws.close()
                     return
+                if transfer_since is not None and loop.time() - transfer_since >= TRANSFER_GRACE_SECONDS:
+                    raise TransferInFlight("Transfer timed out")
                 if snapshot.rose_active and time.time() >= snapshot.rose_deadline:
                     if await end_call(ws, machine, sid, relay_id, alerts, reply, reason="rose_expired"):
                         ended = True  # end_call logged call_closed
@@ -369,6 +378,8 @@ async def relay(ws: WebSocket) -> None:
                 reader = asyncio.create_task(ws.receive_json())
             pending = {reader, reply} if reply else {reader}
             wake = control_at if reply else min(control_at, deadline)
+            if transfer_since is not None:
+                wake = min(wake, transfer_since + TRANSFER_GRACE_SECONDS)
             if snapshot.rose_active:
                 wake = min(wake, loop.time() + max(0, snapshot.rose_deadline - time.time()))
             if disconnect_deadline is not None:
@@ -435,7 +446,7 @@ async def relay(ws: WebSocket) -> None:
                                 # comes from begin_turn's own transaction: re-reading state raced a transfer revert.
                                 if transfer_since is None:
                                     transfer_since = loop.time()
-                                if loop.time() - transfer_since > TRANSFER_GRACE_SECONDS:
+                                if loop.time() - transfer_since >= TRANSFER_GRACE_SECONDS:
                                     raise
                                 continue
                             transfer_since = None

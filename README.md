@@ -5,7 +5,7 @@
 
 **An AI call screener that stands between a senior and phone scammers. Claude talks, and deterministic code decides.**
 
-ScamShield answers every call to a senior's Twilio number. It screens the caller with Claude, scores scam evidence in code, and checks that callers claiming to be family really are. The call only rings through after a family caregiver approves it.
+ScamShield answers every call to a senior's Twilio number. It screens the caller with Claude, scores scam evidence in code, and checks that callers claiming to be family really are. The call only rings through after a family caregiver approves it. Screening can miss scams, so the caregiver should still verify unfamiliar requests independently.
 
 - **Try it:** judge sandbox at `https://<your-host>/demo` <!-- fill in after deploy -->
 - **Call it:** dial-in number `+1 XXX XXX XXXX` <!-- fill in after deploy -->
