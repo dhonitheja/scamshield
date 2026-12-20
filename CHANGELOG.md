@@ -7,6 +7,7 @@ All notable changes to ScamShield are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Phase 8 release readiness: MIT `LICENSE`; README rewritten for 2.0 (pitch, sandbox and dial-in placeholders, 3 scenarios, diagram, "Major updates built during the hackathon"); one-command stack `docker compose up --build` (new `dashboard/Dockerfile`, backend and dashboard services on loopback); `docs/DEPLOY.md` (persistent TLS host, Caddy example, Anthropic spend limit and Twilio usage triggers); `docs/RELEASE-CHECKLIST.md`; `docs/ARCHITECTURE.md` updated for the containment agent and 2.0 additions.
 - Phase 7 decision (ADR-026): Twilio Agent Connect migration deferred; the relay loop stays the safety boundary and Conversation Memory would add an unredacted, non-expiring store of caller content. Revisit criteria recorded.
 - Phase 6 judge sandbox (ADR-025, FR-018; off unless `SANDBOX_ENABLED=1`): `/demo` page, proof-of-work `/sandbox/call` to operator-allowlisted numbers only (1 per number per hour, hourly cap), scripted scammer on `/ws/sandbox` with labelled Guardian warnings, press 9 to end, 180 s limit, summary SMS. `tests/test_sandbox.py`.
 - Rate limiting (ADR-024): per-client fixed window on `/twilio/` (300/min), `/api/` (120/min) and `/ws/` (60/min, handshake refused with 1008); HTTP over the limit gets 429 + `Retry-After`. Health probes exempt. `tests/test_rate_limit.py`.

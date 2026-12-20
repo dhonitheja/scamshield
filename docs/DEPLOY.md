@@ -1,0 +1,49 @@
+# Deploying ScamShield
+
+ScamShield needs a **persistent public HTTPS origin**. Twilio signs every webhook and the ConversationRelay WebSocket upgrade against `PUBLIC_BASE_URL`, so the origin must not change between restarts. Use a real host with your own domain, not an ngrok tunnel.
+
+## What the host must provide
+
+- **TLS on a stable domain** for both HTTPS (`/twilio/*`, `/api/*`, `/demo`, `/sandbox/*`) and WSS (`/ws/relay`, `/ws/sandbox`).
+- **Long-lived WebSockets.** A call can last several minutes. Set proxy idle timeouts to at least 5 minutes.
+- **Path, query and `X-Twilio-Signature` passed through unchanged.** The app ignores forwarded host headers on purpose, and it rebuilds the signed URL from `PUBLIC_BASE_URL`.
+- **One backend instance**, or several that share one Redis. All call state lives in Redis. The rate limiter is per process, so its limits multiply with the instance count.
+- **Redis 7.x** with Streams and `GETDEL`, private to the backend, with persistence off (call state is short-lived and redacted).
+
+## Simplest setup: one VM
+
+1. Get a small Linux VM and a DNS name pointing at it, such as `scamshield.example.com`.
+2. Install Docker, clone the repo, and create `.env` from `.env.example` with `PUBLIC_BASE_URL=https://scamshield.example.com`.
+3. Run `docker compose up -d --build`. Backend and dashboard bind to `127.0.0.1` only.
+4. Put a TLS reverse proxy in front. [Caddy](https://caddyserver.com/docs/automatic-https) gets and renews certificates by itself:
+
+   ```text
+   scamshield.example.com {
+       reverse_proxy /twilio/* 127.0.0.1:8000
+       reverse_proxy /ws/*     127.0.0.1:8000
+       reverse_proxy /sandbox/* 127.0.0.1:8000
+       reverse_proxy /demo     127.0.0.1:8000
+       reverse_proxy /readyz   127.0.0.1:8000
+       reverse_proxy *         127.0.0.1:3000
+   }
+   ```
+
+   The dashboard on port 3000 proxies `/api/*` to the backend itself. Its traffic needs `DASHBOARD_TOKEN`, so make that a long random value.
+5. Open only ports 80 and 443. Check `https://scamshield.example.com/readyz`.
+6. In the Twilio console, point the number's voice, status and messaging webhooks at the paths listed in the README.
+
+A managed platform (any host that runs a Docker image with TLS and WebSockets) works too. Run the backend from the root `Dockerfile` (it honours `PORT`), and the dashboard from `dashboard/Dockerfile` with the build arg `BACKEND_ORIGIN` set to the backend's internal URL.
+
+## Before going live: spend caps
+
+Real calls and SMS cost money on Twilio, and each caller turn makes up to two Claude requests. Set limits first:
+
+- **Anthropic:** in the Claude Console, under **Spend limits**, set a **Monthly spend limit** (https://platform.claude.com/spending/spend-limits). Once the limit is reached, requests return HTTP 400 `invalid_request_error`. ScamShield then falls back to fixed lines: assessment failure gives `FALLBACK`, and transfer stays blocked for that turn. Workspaces can have their own spend and rate limits. Source: https://platform.claude.com/docs/en/api/rate-limits
+- **Twilio:** create **Usage Triggers** (for example on `totalprice`, `TriggerBy=price`, `Recurring=daily`). A trigger is a webhook that "notifies your application of usage thresholds". It is checked about once a minute and does **not** stop usage on its own, so point it at an alert you will see. Source: https://www.twilio.com/docs/usage/api/usage-trigger. Keep the account balance low, and leave auto-recharge off during the hackathon.
+- **ScamShield's own caps:** `SANDBOX_HOURLY_CAP` (default 10 outbound demo calls per hour), one sandbox call per number per hour, a 180 s sandbox call limit, a 60 s containment cap, per-client rate limits, and `LOOKUP_ENABLED` off unless you want paid Lookup queries.
+
+## Secrets
+
+- Secrets live only in the host's environment or in `.env`, which is gitignored. Never put them in the image, compose file or logs.
+- Rotate `TWILIO_AUTH_TOKEN`, `ANTHROPIC_API_KEY` and `DASHBOARD_TOKEN` after the demo period.
+- Keep call recording off on the Twilio number.
