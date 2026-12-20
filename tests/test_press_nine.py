@@ -46,6 +46,21 @@ def test_nine_on_bridged_call_contains_caller_drops_senior_and_alerts(twilio):
     assert body.startswith("Urgent: the senior pressed 9") and "HANGUP" in body
 
 
+def test_relay_exit_after_transfer_keeps_call_escalatable(twilio):
+    async def scenario():
+        m = CallStateMachine(FakeRedis())
+        await m.attach(SID, "relay-1")
+        await m.apply_risk(SID, await m.begin_turn(SID), 10)
+        assert await m.approve_transfer(SID, await m.issue_approval(SID), authenticated=True)
+        left = await m.close_message(SID, relay_id="relay-1")  # Twilio swapped in the <Dial>
+        assert (left.state, left.relay_id) == (CallState.APPROVED_TRANSFER, None)
+        assert await twilio_webhooks.senior_digit(m, SID, "9")
+        assert (await m.attach(SID, "relay-2")).state == CallState.CONTAINMENT  # caller rejoins the relay
+        assert (await m.close_message(SID, external=True)).state == CallState.MESSAGE_CLOSED
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("digits", ["", "8", "19", "99", "9#", "*9", None])
 def test_other_digits_are_ignored(twilio, digits):
     async def scenario():

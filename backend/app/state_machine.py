@@ -461,6 +461,11 @@ class CallStateMachine:
         def close(s, digest, pipe, key):
             if relay_id is not None and s.relay_id != relay_id:
                 return s
+            if relay_id is not None and s.state == CallState.APPROVED_TRANSFER:
+                # The relay leaves because Twilio swapped in the <Dial>; the call is live and bridged, so press 9
+                # (escalate) can still act. /twilio/status (external) or the state TTL closes it.
+                s.relay_id = None
+                return s
             # Checked inside the transaction so a caregiver turning Rose on wins the race.
             if unless_rose and s.rose_active and time.time() < s.rose_deadline:
                 return s
