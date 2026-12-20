@@ -406,6 +406,21 @@ class CallStateMachine:
 
         return await self._update(call_sid, revert)
 
+    async def escalate(self, call_sid: str) -> CallSnapshot:
+        """The senior pressed 9 on a bridged call: the call becomes CONTAINMENT, permanently (peak 70).
+        Valid only while bridged, so a repeated 9 or a stray request is refused (ValueError)."""
+
+        def change(s, digest, pipe, key):
+            if s.state != CallState.APPROVED_TRANSFER:
+                raise ValueError("Call is not bridged")
+            s.peak_risk = max(s.peak_risk, 70)
+            s.current_risk = max(s.current_risk, 70)
+            s.state = CallState.CONTAINMENT
+            pipe.delete(key)
+            return s
+
+        return await self._update(call_sid, change)
+
     async def claim_alert(self, call_sid: str, band: str) -> bool:
         """Reserve at most one Review and one Urgent notification per call."""
         if band not in ("Review", "Urgent"):

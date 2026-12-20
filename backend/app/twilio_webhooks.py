@@ -222,6 +222,36 @@ async def hangup_call(machine, sid):
     await twilio_call(update_call, sid, status="completed", attempts=2)
 
 
+async def senior_digit(machine, sid, digits):
+    """Senior's keypad on a bridged call. Exactly "9" pulls the caller back to the relay (containment) and drops
+    the senior's leg; any other input, or a 9 when not bridged, is ignored. Code decides; no model is involved.
+    ponytail: no route yet. The digit source (coach leg or fallback) is ADR-020's open question; wire it there."""
+    if digits != "9":
+        return False
+    try:
+        snapshot = await machine.escalate(sid)
+    except (KeyError, ValueError):
+        return False  # not bridged, unknown, or already escalated: a repeated 9 does nothing
+    log.info("event=senior_escalated call_ref=%s", call_ref(sid))
+    with suppress(RedisError):
+        await publish_call(machine, sid, snapshot)
+    root = ET.Element("Response")
+    connect = ET.SubElement(root, "Connect")
+    ET.SubElement(connect, "ConversationRelay", url=relay_url(), interruptible="speech")
+    try:
+        # Replacing the caller's TwiML ends the <Dial>, which removes the senior. Idempotent, so 2 attempts.
+        await twilio_call(update_call, sid, twiml=ET.tostring(root, encoding="unicode"), attempts=2)
+    except TwilioCallError:
+        pass  # state is already CONTAINMENT; the senior can still hang up, and the family is still alerted
+    if os.getenv("CAREGIVER_PHONE_NUMBER"):
+        try:
+            code = await issue_code(machine, sid)
+            await twilio_call(send_sms, f"Urgent: the senior pressed 9 and left the call. Reply HANGUP {code}.")
+        except Exception as exc:
+            log.error("event=alert_failed error_class=%s", type(exc).__name__)
+    return True
+
+
 @router.post("/sms")
 async def sms(request: Request):
     fields = await request.form()
