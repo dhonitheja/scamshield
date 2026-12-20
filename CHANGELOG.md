@@ -7,6 +7,7 @@ All notable changes to ScamShield are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Phase 4 (ADR-022, partial): deterministic Guardian Whisper policy (`backend/app/whisper.py`: fixed templates under 12 words, priority, 30 s cooldown, queue while the senior speaks except code and payment). Bridge, press-9 and whisper delivery are not built yet.
 - Phase 3 (ADR-021, FR-016): Lookup line type now runs with a 3 s timeout and a 1 h per-number cache (hashed key; failures not cached); tests for every `StirVerstat` value, missing parameter, Lookup timeout/error and cache hit (`tests/test_telephony_signals.py`). Caller-name signal deferred (US-only, paid, needs a comparison target).
 - Phase 2 spike (ADR-020, off unless `COACH_SPIKE=1`): `/twilio/coach` and `/ws/coach` ConversationRelay coach leg that whispers one fixed line and logs only what it hears by count; `scripts/spike_coach_leg.py` (dry run by default). Live proof pending.
 - Phase 1 hardening (ADR-019): `redact()` now masks "double five", "triple zero", "oh", tens/teens words ("twenty one"), slash-, dot- and comma-separated runs and zero-width separators when a run stands for 4+ digits (comma-thousands amounts like `$4,500,000` stay readable). Table-driven tests in `tests/test_redaction.py`.
@@ -18,6 +19,7 @@ All notable changes to ScamShield are documented here. The format follows
 - Tests: `tests/test_kinship_telephony.py` (10).
 
 ### Changed
+- Grandma Rose retired: containment now uses a neutral automated-assistant prompt (no persona, no baiting) and a 60 s hard cap (was 120 s default, 600 s max). Dashboard says "containment agent".
 - The containment line is now a neutral "person unavailable" goodbye with no message offer (Rose demotion, IDEA.md section 6).
 
 - CI `audit` job: `pip-audit` on the pinned `constraints.txt` and `npm audit --omit=dev --audit-level=high` for the dashboard.

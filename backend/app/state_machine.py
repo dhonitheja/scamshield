@@ -64,6 +64,7 @@ MAX_WATCH_RETRIES = 10
 KIN_WEIGHTS = {"impostor": 50, "challenge_failed": 25, "verified": -40}
 SAFEWORD_TRIES = 2
 SAFEWORD_KEY = "scamshield:safeword"
+CONTAINMENT_MAX_SECONDS = 60  # neutral containment agent hard max (Phase 4); was the 600 s Rose budget
 SAFEWORD_ITERATIONS = 200_000
 
 
@@ -165,7 +166,11 @@ class CallStateMachine:
         return await self._update(call_sid, lambda s, *_: s)
 
     async def set_rose(self, call_sid: str, *, enabled: bool, duration_seconds: int | None = None):
-        duration = int(os.getenv("ROSE_DURATION_SECONDS", "120")) if duration_seconds is None else duration_seconds
+        duration = (
+            int(os.getenv("ROSE_DURATION_SECONDS", str(CONTAINMENT_MAX_SECONDS)))
+            if duration_seconds is None
+            else duration_seconds
+        )
         if type(duration) is not int or duration < 1:
             raise ValueError("Invalid Rose duration")
 
@@ -178,7 +183,7 @@ class CallStateMachine:
             if enabled and not s.rose_active:
                 if s.rose_started_at is None:
                     s.rose_started_at = now
-                deadline = min(now + duration, s.rose_started_at + 600)
+                deadline = min(now + duration, s.rose_started_at + CONTAINMENT_MAX_SECONDS)
                 if deadline <= now:
                     raise ValueError("Rose time limit reached")
                 s.rose_deadline = deadline

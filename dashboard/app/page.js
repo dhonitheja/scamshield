@@ -139,7 +139,7 @@ export default function Dashboard() {
     try {
       if (action === "rose") {
         await post(action, { enabled: !call.rose_active });
-        setNotice(call.rose_active ? "Rose mode stopped." : "Rose mode enabled.");
+        setNotice(call.rose_active ? "Containment agent stopped." : "Containment agent started.");
       } else {
         const credential = await (await post("token", { action })).json();
         await post(action, credential);
@@ -187,7 +187,7 @@ export default function Dashboard() {
       {call ? <section className="details">
         {call.peak_risk >= 70 && !terminal(call) && <div className="alert" role="alert">
           <strong>Likely scam in progress</strong>
-          <span>{call.rose_active ? "Grandma Rose is keeping the caller talking. Nothing can be transferred." : "Review the evidence below, then hang up or start Rose mode."}</span>
+          <span>{call.rose_active ? "The containment agent is handling the caller. Nothing can be transferred." : "Review the evidence below, then hang up or start the containment agent."}</span>
         </div>}
         <div className="card summary">
         <div className="heading"><h2>Call overview</h2><span className={"badge " + band(call.peak_risk)}>{label(call.state)}</span></div>
@@ -196,12 +196,12 @@ export default function Dashboard() {
         <fieldset disabled={busy || terminal(call) || connection !== "Live"}>
           <legend>Caregiver controls</legend>
           <button className="primary" disabled={call.peak_risk >= 70 || !call.turn_id} onClick={() => control("transfer")}>Approve transfer</button>
-          <button disabled={call.peak_risk < 70} onClick={() => control("rose")}>{call.rose_active ? "Stop Rose mode" : "Start Rose mode"}</button>
+          <button disabled={call.peak_risk < 70} onClick={() => control("rose")}>{call.rose_active ? "Stop containment agent" : "Start containment agent"}</button>
           <button className="danger" onClick={() => control("hangup")}>Hang up</button>
         </fieldset>
         {call.peak_risk >= 70 && !terminal(call) && <p className="hint" role="note">
-          {call.rose_active ? "Rose mode is on. The call ends when the Rose time limit is reached."
-                            : "High risk: this call ends automatically after about 45 seconds (default setting) unless you start Rose mode."}
+          {call.rose_active ? "The containment agent is on. The call ends when its 60-second limit is reached."
+                            : "High risk: this call ends automatically after about 45 seconds (default setting) unless you start the containment agent."}
         </p>}</div>
         <section className="card"><h2>Verified evidence</h2>
           {call.evidence.length ? call.evidence.map((s,i) => <blockquote key={i}><span>{label(s.category)} · Turn {s.turn_id}</span>“{s.quote}”</blockquote>)

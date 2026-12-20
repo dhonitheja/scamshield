@@ -27,13 +27,13 @@ def test_default_deadline_reconnect_reenable_and_hard_max(monkeypatch):
         machine = CallStateMachine(FakeRedis())
         await containment(machine)
         started = await machine.set_rose("A", enabled=True)
-        assert started.rose_deadline == 1120
-        now[0] = 1060
-        assert (await machine.attach("A", "replacement")).rose_deadline == 1120
-        assert (await machine.set_rose("A", enabled=True)).rose_deadline == 1120
+        assert started.rose_deadline == 1060
+        now[0] = 1030
+        assert (await machine.attach("A", "replacement")).rose_deadline == 1060
+        assert (await machine.set_rose("A", enabled=True)).rose_deadline == 1060
         assert not (await machine.set_rose("A", enabled=False)).rose_active
-        assert (await machine.set_rose("A", enabled=True, duration_seconds=9999)).rose_deadline == 1600
-        now[0] = 1600
+        assert (await machine.set_rose("A", enabled=True, duration_seconds=9999)).rose_deadline == 1060
+        now[0] = 1060
         with pytest.raises(ValueError):
             await machine.set_rose("A", enabled=False)
 
@@ -52,6 +52,16 @@ def test_rose_only_for_active_high_risk():
             await machine.set_rose("A", enabled=True)
 
     asyncio.run(scenario())
+
+
+def test_containment_agent_is_neutral_and_capped_at_60s():
+    from backend.app import personas
+
+    prompt = personas.CONTAINMENT_PROMPT.lower()
+    for persona_word in ("rose", "grandma", "biscuit", "knitting", "neighbor"):
+        assert persona_word not in prompt
+    assert "no persona" in prompt and "never ask questions" in prompt
+    assert state_machine.CONTAINMENT_MAX_SECONDS == 60
 
 
 def test_deadline_ends_call_during_generation(monkeypatch):
@@ -107,10 +117,10 @@ def test_rose_budget_exhausted_and_invalid_duration_refused(monkeypatch):
         for bad in (0, -5, 1.5, "60"):
             with pytest.raises(ValueError, match="Invalid Rose duration"):
                 await machine.set_rose("A", enabled=True, duration_seconds=bad)
-        assert (await machine.set_rose("A", enabled=True, duration_seconds=300)).rose_deadline == 1300
-        now[0] = 1290
+        assert (await machine.set_rose("A", enabled=True, duration_seconds=300)).rose_deadline == 1060
+        now[0] = 1030
         assert not (await machine.set_rose("A", enabled=False)).rose_active
-        now[0] = 1600  # 600 s after the first start: budget spent
+        now[0] = 1060  # 600 s after the first start: budget spent
         with pytest.raises(ValueError, match="Rose time limit reached"):
             await machine.set_rose("A", enabled=True)
         assert not (await machine.snapshot("A")).rose_active

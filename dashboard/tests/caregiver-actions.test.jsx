@@ -98,11 +98,11 @@ test("high-risk call: transfer disabled, Rose and the auto-disconnect notice sho
   await liveCall({ current_risk: 85, peak_risk: 85, state: "CONTAINMENT" });
   expect(button("Approve transfer").disabled).toBe(true);
   expect(screen.getByRole("note").textContent).toMatch(/ends automatically after about 45 seconds/);
-  fireEvent.click(button("Start Rose mode"));
-  await waitFor(() => expect(toast()).toBe("Rose mode enabled."));
+  fireEvent.click(button("Start containment agent"));
+  await waitFor(() => expect(toast()).toBe("Containment agent started."));
   await act(async () => push({ current_risk: 85, peak_risk: 85, state: "CONTAINMENT", rose_active: true }));
-  expect(button("Stop Rose mode")).toBeTruthy();
-  expect(screen.getByRole("note").textContent).toMatch(/Rose mode is on/);
+  expect(button("Stop containment agent")).toBeTruthy();
+  expect(screen.getByRole("note").textContent).toMatch(/containment agent is on/);
 });
 
 test("hangup confirms and a 401 during an action signs out", async () => {

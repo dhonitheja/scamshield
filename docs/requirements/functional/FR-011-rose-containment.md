@@ -16,7 +16,9 @@ implements: ["US-011", "US-013"]
 spec_refs: ["IDEA.md §4 (Rose: 2 min default, 10 min hard max, enforced in code)"]
 ---
 
-# FR-011: Time-bounded Grandma Rose containment
+# FR-011: Time-bounded Grandma Rose containment
+
+> **Amended by ADR-022 (2026-12-19):** the Grandma Rose persona is retired. The agent is neutral (no persona, no baiting), and the default duration and hard maximum are both 60 s (`CONTAINMENT_MAX_SECONDS`). Wherever this file says Rose, 2 min or 10 min, read containment agent, 60 s.
 
 ## Description
 After containment (peak >= 70) a caregiver may enable a persona that keeps the scammer engaged for a bounded time. The limit is enforced in code.
