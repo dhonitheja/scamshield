@@ -39,7 +39,8 @@ async def voice(request: Request) -> Response:
     fields = await request.form()  # cached; require_twilio_form already verified the signature
     twiml = ET.Element("Response")
     connect = ET.SubElement(twiml, "Connect")
-    relay = ET.SubElement(connect, "ConversationRelay", url=relay_url(), interruptible="speech")
+    # dtmfDetection: without it Twilio sends no keypad digits, so the safe-word challenge could never be answered.
+    relay = ET.SubElement(connect, "ConversationRelay", url=relay_url(), interruptible="speech", dtmfDetection="true")
     stir = str(fields.get("StirVerstat", ""))
     if STIR_RE.fullmatch(stir):  # forwarded to the relay setup message as customParameters
         ET.SubElement(relay, "Parameter", name="stir", value=stir)
@@ -237,7 +238,7 @@ async def senior_digit(machine, sid, digits):
         await publish_call(machine, sid, snapshot)
     root = ET.Element("Response")
     connect = ET.SubElement(root, "Connect")
-    ET.SubElement(connect, "ConversationRelay", url=relay_url(), interruptible="speech")
+    ET.SubElement(connect, "ConversationRelay", url=relay_url(), interruptible="speech", dtmfDetection="true")
     try:
         # Replacing the caller's TwiML ends the <Dial>, which removes the senior. Idempotent, so 2 attempts.
         await twilio_call(update_call, sid, twiml=ET.tostring(root, encoding="unicode"), attempts=2)

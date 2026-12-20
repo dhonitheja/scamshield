@@ -10,7 +10,13 @@ import time
 
 log = logging.getLogger(__name__)
 WINDOW_SECONDS = 60
-LIMITS = {"/twilio/": 300, "/api/": 120, "/ws/": 60}  # requests per window per client address
+LIMITS = {
+    "/twilio/": 300,
+    "/api/": 120,
+    "/ws/": 60,
+    "/sandbox/": 10,
+    "/demo": 30,
+}  # requests per window per client address
 MAX_KEYS = 10_000  # memory bound: unseen clients past this are refused until the window rolls over
 
 _window = 0

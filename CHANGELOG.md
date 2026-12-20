@@ -7,6 +7,7 @@ All notable changes to ScamShield are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Phase 6 judge sandbox (ADR-025, FR-018; off unless `SANDBOX_ENABLED=1`): `/demo` page, proof-of-work `/sandbox/call` to operator-allowlisted numbers only (1 per number per hour, hourly cap), scripted scammer on `/ws/sandbox` with labelled Guardian warnings, press 9 to end, 180 s limit, summary SMS. `tests/test_sandbox.py`.
 - Rate limiting (ADR-024): per-client fixed window on `/twilio/` (300/min), `/api/` (120/min) and `/ws/` (60/min, handshake refused with 1008); HTTP over the limit gets 429 + `Retry-After`. Health probes exempt. `tests/test_rate_limit.py`.
 - Phase 5 (ADR-023, FR-017): liveness phrase on the first Review reply (3 fresh words via `secrets`; wrong or late answer +25, scored in code before the reply); dashboard form to set the family safe word (digits cleared, never kept in state). Tests: `tests/test_liveness.py`, 2 dashboard tests.
 - Phase 4 press-9 handler (ADR-022): `senior_digit` / `CallStateMachine.escalate` move a bridged call to permanent containment, re-bridge the caller to the relay (dropping the senior) and send an urgent family SMS. Other digits, a 9 before the bridge and a repeated 9 are ignored. Not yet wired to a digit source.
@@ -22,6 +23,7 @@ All notable changes to ScamShield are documented here. The format follows
 - Tests: `tests/test_kinship_telephony.py` (10).
 
 ### Changed
+- Fix: `/twilio/voice` now sets `dtmfDetection="true"` on ConversationRelay; without it the keypad safe-word challenge received no digits in live calls.
 - Grandma Rose retired: containment now uses a neutral automated-assistant prompt (no persona, no baiting) and a 60 s hard cap (was 120 s default, 600 s max). Dashboard says "containment agent".
 - The containment line is now a neutral "person unavailable" goodbye with no message offer (Rose demotion, IDEA.md section 6).
 
