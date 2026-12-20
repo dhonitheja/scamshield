@@ -62,9 +62,9 @@ Call flow: Twilio `POST /twilio/voice` → TwiML `<Connect><ConversationRelay ur
 - Recording stays off by default. Redact PII/OTPs before storage, logs, SMS, or SSE.
 - Containment agent (the old Grandma Rose, retired in ADR-022): neutral, no persona, 60 s hard max, enforced in code.
 
-## ScamShield 2.0 plan (kinship and telephony built; Whisper, sandbox, liveness not)
+## ScamShield 2.0 plan (kinship, telephony, liveness built; Whisper partial; sandbox not)
 
-`IDEA.md` §0 and §6-11 (revised Dec 18, 2026) are the 2.0 plan; they win over §1-5 where they conflict. Built (Dec 18): kinship handshake, safe word, STIR/Lookup signals, neutral `CONTAIN` line (`state_machine.adjust/record_kinship`, `ws_relay` dtmf, `PUT /api/safeword`, `LOOKUP_ENABLED`). Not built: Guardian Whisper, judge sandbox, liveness phrase, caller-name signal. Do not describe those as built.
+`IDEA.md` §0 and §6-11 (revised Dec 18, 2026) are the 2.0 plan; they win over §1-5 where they conflict. Built (Dec 18): kinship handshake, safe word, STIR/Lookup signals, neutral `CONTAIN` line (`state_machine.adjust/record_kinship`, `ws_relay` dtmf, `PUT /api/safeword`, `LOOKUP_ENABLED`). Built Dec 19: liveness phrase (`ws_relay.new_phrase`/`liveness_passed`, off in tests via `tests/conftest.py`), dashboard safe-word form, whisper policy, press-9 handler. Not built: whisper delivery and bridge, judge sandbox, caller-name signal. Do not describe those as built.
 
 - Guardian Whisper: approved calls bridge into a Twilio Conference; an AI coach leg whispers to the senior only; senior presses 9 to hand the caller to a containment agent. Day-1 open question: how the coach leg gets audio in (must be a leg connected to ConversationRelay); fallback by Dec 24.
 - Grandma Rose is retired (ADR-022): the containment agent is neutral, has no persona, and ends within 60 s (`CONTAINMENT_MAX_SECONDS`). Internal `rose_*` names remain; the whisper policy is built (`whisper.py`), the bridge and press-9 are not.

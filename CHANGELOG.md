@@ -7,6 +7,7 @@ All notable changes to ScamShield are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Phase 5 (ADR-023, FR-017): liveness phrase on the first Review reply (3 fresh words via `secrets`; wrong or late answer +25, scored in code before the reply); dashboard form to set the family safe word (digits cleared, never kept in state). Tests: `tests/test_liveness.py`, 2 dashboard tests.
 - Phase 4 press-9 handler (ADR-022): `senior_digit` / `CallStateMachine.escalate` move a bridged call to permanent containment, re-bridge the caller to the relay (dropping the senior) and send an urgent family SMS. Other digits, a 9 before the bridge and a repeated 9 are ignored. Not yet wired to a digit source.
 - Phase 4 (ADR-022, partial): deterministic Guardian Whisper policy (`backend/app/whisper.py`: fixed templates under 12 words, priority, 30 s cooldown, queue while the senior speaks except code and payment). Bridge, press-9 and whisper delivery are not built yet.
 - Phase 3 (ADR-021, FR-016): Lookup line type now runs with a 3 s timeout and a 1 h per-number cache (hashed key; failures not cached); tests for every `StirVerstat` value, missing parameter, Lookup timeout/error and cache hit (`tests/test_telephony_signals.py`). Caller-name signal deferred (US-only, paid, needs a comparison target).

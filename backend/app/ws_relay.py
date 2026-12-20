@@ -3,6 +3,8 @@
 import asyncio
 import logging
 import os
+import re
+import secrets
 import time
 from uuid import uuid4
 from collections.abc import AsyncIterator
@@ -25,7 +27,7 @@ from .twilio_webhooks import (
     update_call,
 )
 from .security import redact, valid_ws_signature
-from .state_machine import CallState, CallStateMachine, TransferInFlight
+from .state_machine import KIN_WEIGHTS, CallState, CallStateMachine, TransferInFlight
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -65,7 +67,25 @@ FALLBACK = "Sorry, I missed that. Could you say it one more time?"
 CLARIFY = "I'm sorry, I can't pass that along just yet. How do you know the resident, and is there another way we could confirm this?"
 CONTAIN = "I'm sorry, the person you're trying to reach isn't available right now. Goodbye."
 SAFEWORD = "To confirm who you are, please type the family safe word on your keypad, then press pound."
+# Liveness (Phase 5): a fresh phrase a recording or a slow voice-clone pipeline can't have ready. No number words,
+# so redact() never masks the answer.
+LIVENESS_WORDS = (
+    "apple river candle garden pencil orange blanket window tiger silver rocket meadow basket lemon harbor "
+    "violet copper marble falcon pepper saddle cactus velvet walnut lantern maple puzzle ribbon tulip anchor"
+).split()
+LIVENESS_SECONDS = 20
+LIVENESS = True  # tests that predate Phase 5 switch it off (tests/conftest.py); production always asks
 History = list[dict[str, str]]
+
+
+def new_phrase() -> str:
+    return " ".join(secrets.choice(LIVENESS_WORDS) for _ in range(3))
+
+
+def liveness_passed(phrase: str, answer: str, elapsed: float) -> bool:
+    """Phrase words must appear in order in the answer, in time. Extra words ("sure, apple...") are fine."""
+    spoken = iter(re.findall(r"[a-z]+", answer.lower()))
+    return elapsed <= LIVENESS_SECONDS and all(word in spoken for word in phrase.split())
 
 
 async def stream_reply(history: History, *, system=SCREENER_PROMPT) -> AsyncIterator[str]:
@@ -87,6 +107,8 @@ class Conversation:
     history: History = field(default_factory=list)
     playback: dict[str, str] | None = None
     safeword_asked: bool = False
+    live_phrase: str | None = None  # asked once per call; cleared to "" once answered
+    live_asked_at: float = 0.0
 
     def begin_speech(self) -> None:
         self.playback = {"role": "assistant", "content": ""}
@@ -94,6 +116,8 @@ class Conversation:
 
     def interrupt(self, spoken: str) -> None:
         if self.playback is not None:
+            if self.live_phrase and self.live_phrase in self.playback["content"] and self.live_phrase not in spoken:
+                self.live_phrase = None  # caller talked over the phrase before hearing it: ask again, no penalty
             self.playback["content"] = spoken
             if not spoken:
                 self.history.pop()
@@ -139,6 +163,9 @@ class Conversation:
         elif snapshot.kin_deadline and snapshot.kin_challenge is None and not self.safeword_asked:
             self.safeword_asked = True  # fixed line: the digits are never spoken to or seen by the model
             await self.speak(ws, SAFEWORD, last=True)
+        elif snapshot.state == CallState.REVIEW and self.live_phrase is None and LIVENESS:
+            self.live_phrase, self.live_asked_at = new_phrase(), time.monotonic()
+            await self.speak(ws, f"Before I go on, please repeat these words: {self.live_phrase}.", last=True)
         elif snapshot.state == CallState.REVIEW:
             await self.speak(ws, CLARIFY, last=True)
         else:
@@ -385,6 +412,14 @@ async def relay(ws: WebSocket) -> None:
                             # Redact before truncating so a cut number can't leave an unredacted fragment.
                             clean = clean_prompt(prompt)
                             caller_turns[turn_id] = clean
+                            if session.live_phrase:
+                                # Scored before this turn's reply is chosen, so a failure shapes the answer.
+                                elapsed = time.monotonic() - session.live_asked_at
+                                if not liveness_passed(session.live_phrase, clean, elapsed):
+                                    failed = await machine.adjust(sid, {"liveness": KIN_WEIGHTS["challenge_failed"]})
+                                    await publish_call(machine, sid, failed)
+                                    track(alerts, deliver_alert(machine, sid, failed, []))
+                                session.live_phrase = ""
                             while len(caller_turns) > MAX_CALLER_TURNS:
                                 del caller_turns[min(caller_turns)]
                             await publish_call(

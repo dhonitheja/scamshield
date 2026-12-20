@@ -46,6 +46,28 @@ const json = (status, data) => new Response(data ? JSON.stringify(data) : null, 
 const button = name => screen.getByRole("button", { name });
 const toast = () => screen.getAllByRole("status").at(-1).textContent;
 
+test("safe word is sent once with the bearer token and cleared from the form", async () => {
+  routes.safeword = body => { expect(body).toEqual({ digits: "246810" }); return json(204); };
+  await signIn();
+  await screen.findByText("Live");
+  const field = screen.getByLabelText(/new safe word/i);
+  fireEvent.change(field, { target: { value: "246810" } });
+  fireEvent.click(button("Save safe word"));
+  await waitFor(() => expect(toast()).toBe("Safe word saved."));
+  expect(field.value).toBe("");
+  expect(requests.find(r => r.url === "/api/safeword").auth).toBe("Bearer good");
+  expect(document.body.textContent).not.toContain("246810");
+});
+
+test("rejected safe word shows the rule, not the digits", async () => {
+  routes.safeword = () => json(422);
+  await signIn();
+  await screen.findByText("Live");
+  fireEvent.change(screen.getByLabelText(/new safe word/i), { target: { value: "1234567" } });
+  fireEvent.click(button("Save safe word"));
+  await waitFor(() => expect(toast()).toBe("The safe word must be 6 to 12 digits."));
+});
+
 test("rejected access token signs out with a message", async () => {
   await signIn("bad");
   await screen.findByText("The caregiver access token was rejected.");

@@ -152,6 +152,21 @@ export default function Dashboard() {
     }
   }
 
+  async function saveSafeword(form) {
+    const digits = String(new FormData(form).get("safeword") || "");
+    form.reset(); // the digits are never kept in state or shown again
+    try {
+      const res = await fetch("/api/safeword", {
+        method: "PUT", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        body: JSON.stringify({ digits }),
+      });
+      if (res.status === 401) return signOut("Sign in again to set the safe word.");
+      setNotice(res.ok ? "Safe word saved." : "The safe word must be 6 to 12 digits.");
+    } catch {
+      setNotice("Connection interrupted. The safe word was not saved.");
+    }
+  }
+
   if (!authenticated) return <main className="entry">
     <div className="login"><Brand/><h1>Caregiver sign in</h1>
       <p>Monitor screened calls and respond to family alerts.</p>
@@ -183,6 +198,14 @@ export default function Dashboard() {
           aria-pressed={selected === item.callSid} onClick={() => { select(item.callSid); setNotice(""); }}>
           <strong>{item.callSid}</strong><span><i className={"dot " + band(item.peak_risk)} aria-hidden="true"/>{label(item.state)}</span>
         </button>)}
+        <form className="safeword" onSubmit={e => { e.preventDefault(); saveSafeword(e.currentTarget); }}>
+          <h2>Family safe word</h2>
+          <p>Callers who claim to be family may be asked to type it on their keypad. Only a salted hash is stored.</p>
+          <label htmlFor="safeword">New safe word (6 to 12 digits)</label>
+          <input id="safeword" name="safeword" type="password" inputMode="numeric" pattern="[0-9]{6,12}"
+            autoComplete="new-password" required/>
+          <button>Save safe word</button>
+        </form>
       </aside>
       {call ? <section className="details">
         {call.peak_risk >= 70 && !terminal(call) && <div className="alert" role="alert">
