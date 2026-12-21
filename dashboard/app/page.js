@@ -130,7 +130,8 @@ export default function Dashboard() {
       if (res.status === 401) { signOut("Sign in again to control this call."); throw new Error(); }
       if (!res.ok) throw new Error({
         409: "This action is no longer available for this call.",
-        502: action === "transfer" ? "The phone service could not transfer the call. Screening continues; you can try again."
+        502: action === "contain" ? "Your loved one may still be connected. Use Hang up now and check on them."
+           : action === "transfer" ? "The phone service could not transfer the call. Screening continues; you can try again."
                                    : "The phone service did not confirm the action. Check the call before trying again.",
         503: "The call service is busy. Try again in a moment.",
       }[res.status] || "The call service could not confirm the action.");

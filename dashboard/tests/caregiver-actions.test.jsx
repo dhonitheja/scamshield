@@ -152,6 +152,14 @@ test("bridged call offers Contain, which redeems its own single-use credential",
   ]);
 });
 
+test("unconfirmed containment warns that the senior may still be connected", async () => {
+  routes.token = () => json(200, { token: "c1" });
+  routes.contain = () => json(502);
+  await liveCall({ state: "APPROVED_TRANSFER" });
+  fireEvent.click(button("Contain"));
+  await waitFor(() => expect(toast()).toMatch(/may still be connected.*Hang up/));
+});
+
 test("Contain is only offered while the call is bridged", async () => {
   await liveCall({ state: "SCREENING" });
   expect(screen.queryByRole("button", { name: "Contain" })).toBeNull();

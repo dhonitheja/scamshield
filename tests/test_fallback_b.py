@@ -79,6 +79,16 @@ def credential(client, action, sid="CA1"):
     return client.post(f"/api/calls/{sid}/token", json={"action": action}).json()
 
 
+def test_contain_reports_unconfirmed_redirect_and_keeps_transfer_locked(dashboard, env):
+    client, machine = dashboard
+    client.portal.call(transferred, machine, "CA1", 10)
+    env["update"].side_effect = RuntimeError("provider unavailable")
+    token = credential(client, "contain")
+    assert client.post("/api/calls/CA1/contain", json=token).status_code == 502
+    assert client.portal.call(machine.snapshot, "CA1").state == "CONTAINMENT"
+    assert client.post("/api/calls/CA1/contain", json=token).status_code == 409
+
+
 def test_contain_pulls_a_bridged_caller_back_once(dashboard, env):
     client, machine = dashboard
     client.portal.call(transferred, machine, "CA1", 10)

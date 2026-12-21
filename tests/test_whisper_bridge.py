@@ -38,6 +38,7 @@ def classified(category, quote):
 
 @pytest.fixture
 def env(monkeypatch):
+    monkeypatch.delenv("COACH_APP_SID", raising=False)
     for key, value in {
         "PUBLIC_BASE_URL": ORIGIN,
         "TWILIO_AUTH_TOKEN": "secret",
@@ -147,6 +148,21 @@ def test_unknown_room_or_wrong_caller_does_nothing(env):
     env["create"].assert_not_called()
 
 
+def test_app_coach(env, monkeypatch):
+    app_sid = "AP" + "a" * 32
+    monkeypatch.setenv("COACH_APP_SID", app_sid)
+    env["transfer"]()
+    room = room_of(env)
+    join(env, room, "senior", SENIOR)
+    args = env["create"].call_args.kwargs
+    assert args["to"] == f"app:{app_sid}?coachRoom={room}"
+    assert "sip_auth_password" not in args and args["call_sid_to_coach"] == SENIOR
+    assert "ConversationRelay" in env["post"]("/twilio/whisper", {"coachRoom": room}).text
+    assert "<Hangup" in env["post"]("/twilio/whisper", {"coachRoom": "0" * 32}).text
+    monkeypatch.setenv("COACH_APP_SID", "bad")
+    assert bridge.coach_destination(room) is None
+
+
 def test_senior_join_adds_coach_only_the_senior_hears(env):
     env["transfer"]()
     room = room_of(env)
@@ -203,11 +219,37 @@ def test_unsigned_callbacks_rejected(env):
     assert env["client"].post("/twilio/whisper", data={"SipHeader_X-Room": "0" * 32}).status_code == 403
 
 
-def test_sip_webhook_connects_relay_only_for_wellformed_room(env):
-    good = env["post"]("/twilio/whisper", {"SipHeader_X-Room": "a" * 32}).text
-    assert f'url="{WS}"' in good and f'name="room" value="{"a" * 32}"' in good
-    bad = env["post"]("/twilio/whisper", {"SipHeader_X-Room": "<x>"}).text
+def test_sip_webhook_connects_relay_only_for_active_room(env):
+    env["transfer"]()
+    room = room_of(env)
+    good = env["post"]("/twilio/whisper", {"SipHeader_X-Room": room}).text
+    assert f'url="{WS}"' in good and f'name="room" value="{room}"' in good
+    env["post"]("/twilio/conference", {"FriendlyName": room, "StatusCallbackEvent": "conference-end"})
+    bad = env["post"]("/twilio/whisper", {"SipHeader_X-Room": room}).text
     assert "<Hangup" in bad and "ConversationRelay" not in bad
+
+
+def test_conference_end_clears_room_after_containment(env):
+    env["transfer"]()
+    room = room_of(env)
+    env["call"](env["machine"].escalate, CALLER)  # senior pressed 9: state leaves APPROVED_TRANSFER
+    env["post"]("/twilio/conference", {"FriendlyName": room, "StatusCallbackEvent": "conference-end"})
+    assert env["call"](env["machine"].redis.get, hooks.ROOM_PREFIX + room) is None
+
+
+@pytest.mark.parametrize("room", ["<x>", "a" * 32])
+def test_invalid_or_unknown_room_hangs_up(env, room):
+    assert "<Hangup" in env["post"]("/twilio/whisper", {"SipHeader_X-Room": room}).text
+
+
+def test_delayed_join_after_containment_cannot_dial_or_start_relay(env):
+    env["transfer"]()
+    room = room_of(env)
+    env["call"](env["machine"].escalate, CALLER)
+    join(env, room, "caller", CALLER)
+    join(env, room, "senior", SENIOR)
+    env["create"].assert_not_called()
+    assert "<Hangup" in env["post"]("/twilio/whisper", {"SipHeader_X-Room": room}).text
 
 
 def test_coach_socket_refuses_bad_signature_and_unknown_room(env):
@@ -222,7 +264,16 @@ def test_coach_socket_refuses_bad_signature_and_unknown_room(env):
             ws.receive_json()
 
 
-def test_coach_whispers_fixed_template_never_caller_text(env, monkeypatch):
+@pytest.mark.parametrize("mode", ["off", "capture", "unavailable"])
+def test_coach_whispers_fixed_template_never_caller_text(env, monkeypatch, mode):
+    from backend.vault import capture
+
+    recorder = capture.Recorder()
+    if mode != "off":
+        monkeypatch.setattr(capture, "_active", recorder)
+        capture.record(CALLER, "start", attestation="unknown")
+        if mode == "unavailable":
+            monkeypatch.setattr(recorder, "add", Mock(side_effect=RuntimeError("capture failed")))
     env["transfer"]()
     monkeypatch.setattr(bridge, "classify_turn", classified(Category.PAYMENT, "buy gift cards"))
     with env["client"].websocket_connect("/ws/whisper", headers=sign(WS)) as ws:
@@ -232,6 +283,21 @@ def test_coach_whispers_fixed_template_never_caller_text(env, monkeypatch):
     assert msg["token"] == TEMPLATES[Category.PAYMENT]
     assert "Grandma" not in msg["token"] and "123456" not in msg["token"]
     assert env["state"]() == CallState.APPROVED_TRANSFER  # whispers never change the score or the call
+    if mode == "capture":
+        events = next(iter(recorder.buffer.values())).events
+        assert events[-1]["data"]["action"] == "whisper"
+        assert events[-1]["data"]["outcome"] == "sent"
+        assert "Grandma" not in str(events) and "123456" not in str(events)
+
+
+def test_app_warning_does_not_depend_on_conference_keypad(env, monkeypatch):
+    monkeypatch.setenv("COACH_APP_SID", "AP" + "a" * 32)
+    env["transfer"]()
+    monkeypatch.setattr(bridge, "classify_turn", classified(Category.CREDENTIALS, "verification code"))
+    with env["client"].websocket_connect("/ws/whisper", headers=sign(WS)) as ws:
+        setup(ws, room_of(env))
+        ws.send_json({"type": "prompt", "voicePrompt": "Read the verification code", "last": True})
+        assert ws.receive_json()["token"] == "Never read out codes or PINs. Hang up."
 
 
 def test_coach_ignores_ungrounded_signal(env, monkeypatch):

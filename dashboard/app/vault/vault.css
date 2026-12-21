@@ -1,0 +1,9 @@
+.vault { max-width: 900px; margin: auto; padding: 4vh 5vw; overflow-wrap: anywhere; }
+.vault h1 { margin: 2rem 0 .75rem; }
+.vault .card { margin: 1.5rem 0; background: white; border: 1px solid #c8d7ce; border-radius: 14px; }
+.vault input { display: block; padding: .7rem; margin: .6rem 0 1rem; width: min(100%, 32rem); }
+.vault-actions { display: flex; flex-wrap: wrap; gap: 1rem; margin: 1.3rem 0; }
+.vault .pass { color: #116347; }
+.vault .fail, .vault [role=status] { color: #962a24; }
+.vault li { padding: .8rem; border-top: 1px solid #dce6df; }
+.vault button[aria-pressed=true] { border-color: #19574b; background: #e1eee7; }

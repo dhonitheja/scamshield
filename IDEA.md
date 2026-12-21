@@ -188,7 +188,12 @@ When a caller claims to be family, ScamShield checks with the real relative by S
 - **Liveness prompt (Review band, 40–69):** the screener asks the caller to repeat a fresh phrase such as "Please say: blue seven river", words picked per call with Python's `secrets` module. A wrong or very delayed answer adds risk.
 - YES plus a correct answer lowers risk; IMPOSTOR, a wrong answer, or no reply in 45 s raises it. No SMS reply is treated as *unverified*, not as impostor proof.
 - Replies use an inbound SMS webhook and reuse the existing replay-protected token checks. Challenge answers stay hashed in Redis and never go to the LLM or logs.
-- **Stretch (only if ahead after Jan 7):** hash-chained, Ed25519-signed evidence log per call. Mention post-quantum readiness in one line of the write-up at most.
+
+### Quantum Evidence Vault (proposed, after Guardian Whisper)
+
+Guardian Whisper remains the primary deliverable. Complete the live conference test or document the fallback before enabling the vault for real incidents. Kinship verification remains independent. A valid evidence signature cannot verify a caller or authorize a transfer.
+
+The [Quantum Evidence Vault requirements](docs/requirements/functional/FR-020-quantum-evidence-vault.md) specify a redacted incident record, a SHA-256 event chain and two required signatures, Ed25519 and ML-DSA-65. A background worker seals the record after the call. The demo uses synthetic evidence and real verification. No quantum hardware is needed.
 
 ## 8. Risk Scoring Additions (new, planned)
 

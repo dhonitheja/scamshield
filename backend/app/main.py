@@ -1,4 +1,5 @@
 import asyncio
+from backend.vault import capture
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -26,7 +27,8 @@ async def lifespan(app):
     client = state_machine.connect()  # inside the running loop, never at import
     state_machine.shared_redis = client
     try:
-        yield
+        async with capture.lifespan():
+            yield
     finally:
         if state_machine.shared_redis is client:
             state_machine.shared_redis = None

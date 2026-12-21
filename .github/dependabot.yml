@@ -4,11 +4,14 @@ updates:
   - package-ecosystem: pip
     directory: /
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }  # skip releases younger than a week (supply-chain hold)
     open-pull-requests-limit: 5
   - package-ecosystem: npm
     directory: /dashboard
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }  # skip releases younger than a week (supply-chain hold)
     open-pull-requests-limit: 5
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }  # skip releases younger than a week (supply-chain hold)

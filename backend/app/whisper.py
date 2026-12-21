@@ -11,6 +11,8 @@ TEMPLATES = {
     Category.SECRECY: "Real officials never demand secrecy. Press 9.",
     Category.URGENCY: "Pressure means scam. Take your time. Press 9.",
 }
+# The direct app has no proven path for keypad events from another conference leg.
+APP_TEMPLATES = {cat: line.removesuffix("Press 9.") + "Hang up." for cat, line in TEMPLATES.items()}
 PRIORITY = [Category.CREDENTIALS, Category.PAYMENT, Category.REMOTE, Category.SECRECY, Category.URGENCY]
 INTERRUPT = {Category.CREDENTIALS, Category.PAYMENT}  # play even while the senior is speaking
 COOLDOWN_SECONDS = 30

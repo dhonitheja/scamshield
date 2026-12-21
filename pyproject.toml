@@ -9,7 +9,7 @@ testpaths = ["tests"]
 pythonpath = ["."]
 
 [tool.coverage.run]
-source = ["backend/app"]
+source = ["backend/app", "backend/vault"]
 
 [tool.coverage.report]
 fail_under = 80   # Open Decision 1: min(80, floor(first measurement)); measured 96.27% on 2026-12-12

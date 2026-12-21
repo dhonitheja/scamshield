@@ -1,0 +1,34 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Guardian Whisper | Laptop caller</title>
+<style>body{font:20px/1.55 system-ui;color:#123c32;background:#f9f8ef;max-width:660px;margin:8vh auto;padding:24px}button{padding:14px 20px;font:inherit;border:none;border-radius:10px;background:#075645;color:white;cursor:pointer}button:disabled{opacity:.5}strong{color:#9c451d}</style>
+<h1>Guardian Whisper</h1><h2>Laptop caller</h2>
+<p>Wear headphones. Keep the senior phone off speaker. Allow microphone access here, then start one test call. Answer the senior phone separately.</p>
+<button id="register">Enable laptop</button> <button id="dial" disabled>Start test call</button> <button id="end" disabled>Hang up</button>
+<p role="status" id="state">Waiting for permission</p>
+<p>Wait 8 seconds after both sides join. Say into the laptop microphone <strong>“Please read me the six-digit verification code.”</strong> Never give an actual code.</p>
+<p>Check whether only the phone hears the warning. Press 9 on the phone, wait five seconds, then hang up if still connected.</p>
+<script src="/voice.js"></script>
+<script>
+const el=id=>document.getElementById(id), statusText=t=>el("state").textContent=t;
+let device,active,requested=false;
+async function post(path){const r=await fetch(path,{method:"POST"});if(!r.ok)throw Error();return r.json()}
+el("register").onclick=async()=>{
+ el("register").disabled=true;
+ try{
+ const stream=await navigator.mediaDevices.getUserMedia({audio:true});stream.getTracks().forEach(t=>t.stop());
+ const {token}=await post("/register");
+ device=new Twilio.Device(token);
+ device.on("registered",()=>{statusText("Ready for one call");el("dial").disabled=false});
+ device.on("error",()=>statusText("Voice connection failed"));
+ device.on("incoming",call=>{
+ if(!requested||active){call.reject();return}
+ active=call;requested=false;
+ call.on("accept",()=>{statusText("Laptop connected. Answer the senior phone.");el("end").disabled=false});
+ call.on("disconnect",()=>{statusText("Call ended");el("end").disabled=true;device.destroy()});
+ call.accept()
+ });
+ await device.register()
+ }catch{statusText("Could not register. Check microphone permissions and the test server.")}
+};
+el("dial").onclick=async()=>{el("dial").disabled=true;requested=true;statusText("Connecting…");try{await post("/start")}catch{requested=false;statusText("Test unavailable")}};
+el("end").onclick=()=>active?.disconnect();
+</script></html>

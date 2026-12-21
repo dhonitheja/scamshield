@@ -11,7 +11,7 @@
 
 Built for the Twilio Voice AI Hackathon (Track 1), ScamShield combines Twilio ConversationRelay, Claude, FastAPI, Redis and a Next.js caregiver dashboard. Claude speaks with callers and identifies suspicious requests. Application code checks the evidence, calculates risk and controls calls.
 
-**Project status:** The public code includes screening, caregiver decisions, direct transfer and an experimental SIP conference bridge. The development build also includes direct TwiML app coaching and the isolated Quantum Evidence Vault. Those two additions are pending publication. For a checkout containing `compose.vault.yaml`, follow `docs/QUANTUM-VAULT.md` to launch the synthetic lab. Use direct transfer with `WHISPER_BRIDGE=0` for the baseline demo.
+**Project status** — This repository includes screening, caregiver controls, direct transfer, experimental [Guardian Whisper coaching](docs/design/adrs/ADR-027-whisper-bridge.md) and the [Quantum Evidence Vault lab](docs/QUANTUM-VAULT.md). Use direct transfer with `WHISPER_BRIDGE=0` for the baseline demo. Keep live evidence capture disabled.
 
 Screening can miss fraud. Verify unexpected requests by calling the person or organization through a number you already trust.
 
@@ -187,7 +187,7 @@ On the real screening number, the same pressure moves the call to **Review** (cl
 
 ## Tests
 
-The local development build passed **399 Python tests** and **16 dashboard tests** in separate runs. These counts include unpublished features. The public branch’s CI badge tracks the published code.
+The local regression suite passed **399 Python tests** and **16 dashboard tests**. The CI badge tracks the published code.
 
 ```powershell
 .venv\Scripts\python -m pytest -q --cov    # backend: fakeredis + mocks, no network; coverage gate 80%

@@ -14,6 +14,7 @@ team_mcp.py
 build_spec.py
 *.docx
 .env
+.vault-local/
 .coverage
 
 # Local AI-agent / IDE configuration (personal tooling, not part of the project)

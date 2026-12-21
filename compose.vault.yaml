@@ -1,0 +1,78 @@
+# Standalone, synthetic-only lab. Deliberately does not extend compose.yaml.
+name: scamshield-vault-lab
+x-vault: &vault
+  image: scamshield-vault:local
+  build:
+    context: .
+    dockerfile: backend/vault/Dockerfile
+services:
+  db:
+    image: postgres:17-alpine
+    env_file: .vault-local/db.env
+    volumes: [evidence:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  queue:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "64mb", "--maxmemory-policy", "noeviction"]
+    volumes: [queue:/data]
+  init:
+    <<: *vault
+    profiles: [tools]
+    env_file: .vault-local/init.env
+    command: ["python", "-m", "backend.vault.store", "init"]
+  purge:
+    <<: *vault
+    profiles: [tools]
+    env_file: .vault-local/retention.env
+    command: ["python", "-m", "backend.vault.store", "purge"]
+  worker:
+    <<: *vault
+    env_file: .vault-local/writer.env
+    environment:
+      VAULT_QUEUE_URL: redis://queue:6379/0
+    volumes:
+      - ./.vault-local/keys:/keys:ro
+      - ./.vault-local/keypass:/run/keypass:ro
+      - ./.vault-local/trust:/trust:ro
+    depends_on:
+      db: {condition: service_healthy}
+      queue: {condition: service_started}
+  reader:
+    <<: *vault
+    networks: [default, review]
+    env_file: .vault-local/reader.env
+    command: ["python", "-m", "uvicorn", "backend.vault.api:app", "--host", "0.0.0.0", "--port", "8012", "--no-access-log"]
+    volumes: [./.vault-local/trust:/trust:ro]
+    depends_on:
+      db: {condition: service_healthy}
+  fixture:
+    profiles: [tools]
+    build: .
+    command: ["python", "-m", "backend.vault.fixture"]
+    environment:
+      EVIDENCE_VAULT_ENABLED: "1"
+      VAULT_CAPTURE_APPROVED: "1"
+      VAULT_QUEUE_URL: redis://queue:6379/0
+      REDIS_URL: redis://queue:6379/1
+      TWILIO_AUTH_TOKEN: synthetic-only
+      PUBLIC_BASE_URL: https://example.test
+  dashboard:
+    networks: [review]
+    build:
+      context: dashboard
+      args:
+        VAULT_ORIGIN: http://reader:8012
+        VAULT_LAB: "1"
+    depends_on: [reader]
+    ports: ["127.0.0.1:3317:3000"]
+volumes:
+  evidence:
+  queue:
+networks:
+  review: {}
+  default:
+    internal: true

@@ -97,3 +97,4 @@ def test_rebridge_failure_keeps_containment_and_still_alerts(twilio, monkeypatch
 
     assert asyncio.run(scenario()) == CallState.CONTAINMENT
     assert len(twilio["sms"]) == 1
+    assert "may still be connected" in twilio["sms"][0]

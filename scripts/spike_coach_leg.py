@@ -33,6 +33,7 @@ def main(live: bool) -> None:
     client = Client(os.environ["TWILIO_ACCOUNT_SID"], os.environ["TWILIO_AUTH_TOKEN"])
     me = os.environ["TWILIO_PHONE_NUMBER"]
     legs = {
+        # nosemgrep: python.twilio.security.twiml-injection.twiml-injection -- label is the constant 'caller' or 'senior'
         label: client.calls.create(to=to, from_=me, twiml=twiml.format(label), time_limit=MAX_SECONDS)
         for label, to in (("caller", caller), ("senior", senior))
     }

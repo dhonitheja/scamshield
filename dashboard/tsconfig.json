@@ -30,6 +30,7 @@
   },
   "include": [
     "app/**/*.js",
+    "app/**/*.jsx",
     "next.config.mjs",
     "css.d.ts",
     ".next/types/**/*.ts",

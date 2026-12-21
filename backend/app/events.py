@@ -1,6 +1,7 @@
 """Replayable Redis stream of redacted dashboard call events."""
 
 import json
+from backend.vault.capture import record
 
 from .security import redact
 
@@ -8,6 +9,7 @@ STREAM = "scamshield:dashboard:events"
 
 
 async def publish_call(machine, sid, snapshot, *, transcript=None, evidence=None):
+    record(sid, "assessment", snapshot=snapshot, transcript=transcript, evidence=evidence)
     payload = {
         "callSid": sid,
         "state": snapshot.state,

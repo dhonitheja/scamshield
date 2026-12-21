@@ -1,5 +1,6 @@
 *
 !requirements.txt
+!requirements-vault.txt
 !constraints.txt
 !backend/
 **/__pycache__

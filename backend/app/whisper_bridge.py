@@ -2,7 +2,7 @@
 
 Flow: transfer_call puts the caller in an opaque room (label `caller`). On the caller's join, this dials the senior
 into the room (label `senior`). On the senior's join, it adds a coach leg (`Coaching`, only the senior hears it) whose
-SIP Domain voice URL (/twilio/whisper) connects ConversationRelay to /ws/whisper. That socket classifies what it
+TwiML app or external SIP route connects ConversationRelay to /ws/whisper. That socket classifies what it
 hears and plays only fixed `whisper.TEMPLATES` lines chosen by `whisper.decide`; a keypad 9 runs `senior_digit`.
 The model never controls the call and caller text never enters a whisper. No recording.
 
@@ -22,13 +22,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSoc
 from redis.exceptions import RedisError
 
 from . import twilio_webhooks as hooks
+from backend.vault.capture import record
 from .classifier import classify_turn, verify
 from .config import public_origin
 from .events import publish_call
 from .logging_setup import call_ref
 from .security import require_twilio_form, valid_ws_signature
 from .state_machine import CALL_STATE_TTL_SECONDS, CallState, CallStateMachine
-from .whisper import TEMPLATES, decide
+from .whisper import APP_TEMPLATES, TEMPLATES, decide
 from .ws_relay import clean_prompt
 
 router = APIRouter(prefix="/twilio", dependencies=[Depends(require_twilio_form)])
@@ -61,7 +62,15 @@ async def caller_for(machine, room):
     if not ROOM_RE.fullmatch(room):
         return None
     raw = await machine.redis.get(hooks.ROOM_PREFIX + room)
-    return raw.decode() if isinstance(raw, bytes) else raw
+    caller = raw.decode() if isinstance(raw, bytes) else raw
+    if not caller:
+        return None
+    # Room cleanup may arrive after containment, hangup, or call-state expiry.
+    try:
+        snapshot = await machine.snapshot(caller)
+    except KeyError:
+        return None
+    return caller if snapshot.state == CallState.APPROVED_TRANSFER else None
 
 
 async def once(machine, room, leg):
@@ -106,11 +115,25 @@ async def add_senior(machine, room, conference_sid):
         await resume_screening(machine, room)
 
 
-async def add_coach(room, conference_sid, senior_sid):
+def coach_destination(room):
+    if not ROOM_RE.fullmatch(room):
+        return None
+    app = os.getenv("COACH_APP_SID")
+    if app:
+        if not re.fullmatch(r"AP[0-9a-fA-F]{32}", app):
+            return None
+        return {"to": f"app:{app}?coachRoom={room}"}
     uri = os.getenv("COACH_SIP_URI", "")
     username = os.getenv("COACH_SIP_USERNAME")
     password = os.getenv("COACH_SIP_PASSWORD")
-    if not (username and password and SIP_RE.fullmatch(uri) and SID_RE.fullmatch(senior_sid)):
+    if username and password and SIP_RE.fullmatch(uri):
+        return dict(to=f"{uri}?X-Room={room}", sip_auth_username=username, sip_auth_password=password)
+    return None
+
+
+async def add_coach(room, conference_sid, senior_sid):
+    destination = coach_destination(room)
+    if not destination or not SID_RE.fullmatch(senior_sid):
         log.warning("event=coach_skipped reason=unconfigured")
         return
     try:
@@ -118,9 +141,7 @@ async def add_coach(room, conference_sid, senior_sid):
             create_participant,
             conference_sid,
             from_=hooks.phone("TWILIO_PHONE_NUMBER"),
-            to=f"{uri}?X-Room={room}",
-            sip_auth_username=username,
-            sip_auth_password=password,
+            **destination,
             label="coach",
             coaching=True,
             call_sid_to_coach=senior_sid,
@@ -141,8 +162,11 @@ async def conference(request: Request) -> Response:
     conference_sid, participant = str(fields.get("ConferenceSid", "")), str(fields.get("CallSid", ""))
     machine = CallStateMachine.from_env()
     try:
-        caller = await caller_for(machine, room)
-        if caller is None:
+        # Cleanup must not depend on call state: after containment or hangup caller_for returns None.
+        caller = None if event == "conference-end" else await caller_for(machine, room)
+        if event == "conference-end" and ROOM_RE.fullmatch(room):
+            await machine.redis.delete(hooks.ROOM_PREFIX + room)
+        elif caller is None:
             pass  # a room we did not open (or already resumed): never acted on
         elif event == "participant-join" and label == "caller" and participant == caller:
             if await once(machine, room, "senior"):
@@ -150,8 +174,6 @@ async def conference(request: Request) -> Response:
         elif event == "participant-join" and label == "senior":
             if await once(machine, room, "coach"):
                 await add_coach(room, conference_sid, participant)
-        elif event == "conference-end":
-            await machine.redis.delete(hooks.ROOM_PREFIX + room)
     finally:
         await machine.aclose()
     return Response(status_code=204)
@@ -173,13 +195,24 @@ async def senior_leg(request: Request, room: str = "") -> Response:
 
 @router.post("/whisper")
 async def whisper_voice(request: Request) -> Response:
-    """Voice URL of the SIP Domain the coach leg dials. Only a well-formed room gets ConversationRelay."""
+    """Start ConversationRelay only for a room with a currently approved transfer."""
     if not enabled():
         raise HTTPException(404)
     fields = await request.form()
     room = str(fields.get("SipHeader_X-Room", ""))
+    if os.getenv("COACH_APP_SID"):
+        room = str(fields.get("coachRoom") or request.query_params.get("coachRoom", ""))
+        log.info("event=coach_request room_present=%s", bool(ROOM_RE.fullmatch(room)))
     twiml = ET.Element("Response")
-    if ROOM_RE.fullmatch(room):
+    machine = CallStateMachine.from_env()
+    try:
+        caller = await caller_for(machine, room)
+    except RedisError:
+        log.warning("event=coach_skipped reason=room_unavailable")
+        caller = None
+    finally:
+        await machine.aclose()
+    if caller:
         connect = ET.SubElement(twiml, "Connect")
         relay = ET.SubElement(
             connect, "ConversationRelay", url=whisper_url(), interruptible="none", dtmfDetection="true"
@@ -214,14 +247,17 @@ async def coach(ws: WebSocket) -> None:
     turn = 0
 
     async def assess(turn_id, text):
+        received = time.monotonic()
         found = await categories_for(turn_id, {turn_id: text})
         # ponytail: CR does not say who is speaking, so nothing queues; code/payment interrupt anyway (ADR-027)
         choice = decide(found, last_played, time.monotonic(), senior_speaking=False)
         if choice:
             category, _ = choice
             last_played[category] = time.monotonic()
-            log.info("event=whisper_played category=%s", category.value)
-            await ws.send_json({"type": "text", "token": TEMPLATES[category], "last": True, "interruptible": False})
+            lines = APP_TEMPLATES if os.getenv("COACH_APP_SID") else TEMPLATES
+            await ws.send_json({"type": "text", "token": lines[category], "last": True, "interruptible": False})
+            log.info("event=whisper_sent category=%s elapsed_seconds=%.3f", category.value, time.monotonic() - received)
+            record(caller, "action", actor="guardian", action="whisper", outcome="sent", template=category.value)
 
     try:
         setup = await asyncio.wait_for(ws.receive_json(), SETUP_SECONDS)
@@ -239,6 +275,7 @@ async def coach(ws: WebSocket) -> None:
                 break  # hard cap reached: hand the leg back to Twilio below
             kind = msg.get("type") if isinstance(msg, dict) else None
             if kind == "dtmf" and msg.get("digit") == "9":
+                log.info("event=coach_digit_received")
                 await hooks.senior_digit(machine, caller, "9")
             elif kind == "prompt" and msg.get("last"):
                 pending = {t for t in pending if not t.done()}

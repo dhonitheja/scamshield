@@ -9,6 +9,7 @@ import unicodedata
 import uuid
 from contextlib import suppress
 from xml.etree import ElementTree as ET
+from backend.vault.capture import record
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from redis.exceptions import RedisError
@@ -45,6 +46,11 @@ async def voice(request: Request) -> Response:
     # dtmfDetection: without it Twilio sends no keypad digits, so the safe-word challenge could never be answered.
     relay = ET.SubElement(connect, "ConversationRelay", url=relay_url(), interruptible="speech", dtmfDetection="true")
     stir = str(fields.get("StirVerstat", ""))
+    if fields.get("CallSid"):
+        attestation = (
+            "fail" if stir_adjustment(stir) else "pass" if stir.startswith("TN-Validation-Passed") else "unknown"
+        )
+        record(str(fields["CallSid"]), "start", attestation=attestation)
     if STIR_RE.fullmatch(stir):  # forwarded to the relay setup message as customParameters
         ET.SubElement(relay, "Parameter", name="stir", value=stir)
     return Response(ET.tostring(twiml, encoding="utf-8"), media_type="application/xml")
@@ -256,6 +262,7 @@ async def transfer_call(machine, sid, token):
     number = phone("SENIOR_PHONE_NUMBER")
     if not await machine.approve_transfer(sid, token, authenticated=True):
         raise ValueError("Invalid approval")
+    record(sid, "action", actor="caregiver", action="transfer", outcome="authorized")
     root = ET.Element("Response")
     room = None
     if whisper_bridge_on():
@@ -278,7 +285,9 @@ async def transfer_call(machine, sid, token):
     try:
         # One attempt: a retry could dial twice. The credential stays consumed on failure (ADR-014).
         await twilio_call(update_call, sid, twiml=ET.tostring(root, encoding="unicode"))
+        record(sid, "action", actor="caregiver", action="transfer", outcome="accepted")
     except TwilioCallError:
+        record(sid, "action", actor="caregiver", action="transfer", outcome="unconfirmed")
         if room:
             with suppress(RedisError):
                 await machine.redis.delete(ROOM_PREFIX + room)
@@ -316,12 +325,22 @@ async def notify_senior(snapshot):
 
 
 async def hangup_call(machine, sid):
+    record(sid, "action", actor="caregiver", action="hangup", outcome="authorized")
     try:
-        await machine.close_message(sid)
+        closed = await machine.close_message(sid)
         log.info("event=call_closed call_ref=%s reason=hangup", call_ref(sid))
     except StateContention:
-        pass  # fail-safe: still end the call; /twilio/status (ADR-013) or the state TTL closes the state
-    await twilio_call(update_call, sid, status="completed", attempts=2)
+        closed = None
+    try:
+        await twilio_call(update_call, sid, status="completed", attempts=2)
+    except TwilioCallError:
+        record(sid, "action", actor="caregiver", action="hangup", outcome="unconfirmed")
+        raise
+    else:
+        record(sid, "action", actor="caregiver", action="hangup", outcome="accepted")
+    finally:
+        if closed is not None:
+            record(sid, "assessment", snapshot=closed)
 
 
 async def senior_digit(machine, sid, digits):
@@ -341,18 +360,26 @@ async def contain_bridged(machine, sid, *, by):
         snapshot = await machine.escalate(sid)
     except (KeyError, ValueError):
         return False  # not bridged, unknown, or already escalated: a repeated 9 does nothing
-    log.info("event=call_contained call_ref=%s by=%s", call_ref(sid), by)
     with suppress(RedisError):
         await publish_call(machine, sid, snapshot)
     try:
         # Replacing the caller's TwiML ends the <Dial>, which removes the senior. Idempotent, so 2 attempts.
         await twilio_call(update_call, sid, twiml=relay_twiml(), attempts=2)
     except TwilioCallError:
-        pass  # state is already CONTAINMENT; the senior can still hang up, and the family is still alerted
+        # The risk lock must survive a failed redirect. The phone connection is still uncertain.
+        log.warning("event=containment_unconfirmed call_ref=%s by=%s", call_ref(sid), by)
+        record(sid, "action", actor=by, action="contain", outcome="unconfirmed")
+        if by == "caregiver":
+            raise  # dashboard maps this to 502
+        notice = "the senior pressed 9 and may still be connected."
+    else:
+        log.info("event=call_contained call_ref=%s by=%s", call_ref(sid), by)
+        record(sid, "action", actor=by, action="contain", outcome="accepted")
+        notice = "the senior pressed 9. The phone service accepted the redirect."
     if by == "senior" and os.getenv("CAREGIVER_PHONE_NUMBER"):  # the caregiver who pressed Contain already knows
         try:
             code = await issue_code(machine, sid)
-            await twilio_call(send_sms, f"Urgent: the senior pressed 9 and left the call. Reply HANGUP {code}.")
+            await twilio_call(send_sms, f"Urgent: {notice} Reply HANGUP {code}.")
         except Exception as exc:
             log.error("event=alert_failed error_class=%s", type(exc).__name__)
     return True
