@@ -12,6 +12,23 @@ from backend.app.state_machine import CallStateMachine
 from backend.app import twilio_webhooks as hooks
 
 
+def dial_participant(client, room, label, source, destination):
+    """Join by opaque conference name without constructing executable TwiML."""
+    if not bridge.ROOM_RE.fullmatch(room) or label not in ("caller", "senior"):
+        raise ValueError("invalid conference participant")
+    participant = client.conferences(room).participants.create(
+        from_=source,
+        to=destination,
+        label=label,
+        beep="true",
+        end_conference_on_exit=True,
+        start_conference_on_enter=True,
+        timeout=20,
+        time_limit=85,
+    )
+    return participant.call_sid
+
+
 async def run(*, laptop=None, live=False):
     load_dotenv(".env", override=True)
     os.environ["REDIS_URL"] = "redis://127.0.0.1:6379/0"
@@ -48,11 +65,7 @@ async def run(*, laptop=None, live=False):
             print("Preflight passed. No calls.")
             return
         for label, number in (("caller", caller), ("senior", senior)):
-            xml = (
-                f'<Response><Dial><Conference participantLabel="{label}" beep="true" '
-                f'endConferenceOnExit="true" startConferenceOnEnter="true">{room}</Conference></Dial></Response>'
-            )
-            legs.append(c.calls.create(to=number, from_=me, twiml=xml, timeout=20, time_limit=85).sid)
+            legs.append(dial_participant(c, room, label, me, number))
             print(label, "dialed", flush=True)
         sid = legs[0]
         await machine.start(sid)
