@@ -1,22 +1,77 @@
-# ScamShield
+# ScamShield 2.0
 
 [![ci](https://github.com/dhonitheja/scamshield/actions/workflows/ci.yml/badge.svg)](https://github.com/dhonitheja/scamshield/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**An AI call screener that stands between a senior and phone scammers. Claude talks, and deterministic code decides.**
+**ScamShield screens calls for older adults and asks a trusted caregiver before connecting a caller.** A caller may sound like a relative or know the name of the senior’s bank. ScamShield listens for what they ask the senior to do, such as reading out a verification code, buying gift cards or keeping a payment secret.
 
-ScamShield answers every call to a senior's Twilio number. It screens the caller with Claude, scores scam evidence in code, and checks that callers claiming to be family really are. The call only rings through after a family caregiver approves it. Screening can miss scams, so the caregiver should still verify unfamiliar requests independently.
+[Quick start](#quick-start) · [Call workflow](#call-workflow) · [Guardian Whisper](#guardian-whisper) · [Quantum Evidence Vault](#quantum-evidence-vault) · [Tests](#tests)
 
-- **Try it:** judge sandbox at `https://<your-host>/demo` <!-- fill in after deploy -->
-- **Call it:** dial-in number `+1 XXX XXX XXXX` <!-- fill in after deploy -->
-- **Watch it:** demo video (under 3 minutes) `https://youtu.be/<id>` <!-- fill in after upload -->
-- **Caregiver dashboard:** the access token for judges is in the submission form, never in this repo.
+## About
 
-Built for the **Twilio Voice AI Hackathon (Track 1)** on Twilio ConversationRelay, Anthropic Claude, FastAPI, Redis and Next.js.
+Built for the Twilio Voice AI Hackathon (Track 1), ScamShield combines Twilio ConversationRelay, Claude, FastAPI, Redis and a Next.js caregiver dashboard. Claude speaks with callers and identifies suspicious requests. Application code checks the evidence, calculates risk and controls calls.
 
-### Who it's for
+**Project status:** The public code includes screening, caregiver decisions, direct transfer and an experimental SIP conference bridge. The development build also includes direct TwiML app coaching and the isolated Quantum Evidence Vault. Those two additions are pending publication. For a checkout containing `compose.vault.yaml`, follow `docs/QUANTUM-VAULT.md` to launch the synthetic lab. Use direct transfer with `WHISPER_BRIDGE=0` for the baseline demo.
 
-Seniors who live alone, and the family member who looks out for them. Phones can block known spam, but nothing checks a caller who sounds convincing: a fake bank fraud desk, a tech-support "virus alert", or a cloned grandchild's voice asking for bail money. ScamShield screens those callers before the phone rings, asks the family before anyone gets through, and keeps helping once the call is connected.
+Screening can miss fraud. Verify unexpected requests by calling the person or organization through a number you already trust.
+
+## Call workflow
+
+```mermaid
+sequenceDiagram
+    participant C as Caller
+    participant A as Screening agent
+    participant P as Risk engine
+    participant G as Caregiver
+    participant S as Senior
+    C->>A: Explain the reason for calling
+    A->>P: Redacted speech and cited evidence
+    P->>P: Verify quotes and update peak risk
+    alt Peak risk reaches 70
+        P->>G: Urgent alert
+        P->>A: Contain caller and block transfer
+    else Below containment threshold
+        P->>G: Request a decision
+        G->>P: Submit single-use approval
+        P->>P: Recheck call state and latest turn
+        alt Approval still valid
+            P->>S: Connect the approved call
+            G->>P: Optionally contain or hang up
+        else Approval stale or missing
+            P->>A: Keep the senior disconnected
+        end
+    end
+```
+
+1. **Screen.** The agent identifies itself as an automated assistant, asks who is calling and why, and redacts recognizable sensitive patterns before model processing.
+2. **Extract, then verify.** A second Claude call tags scam signals with the caller's exact words. Code drops any quote that doesn't appear verbatim in what the caller said.
+3. **Score in code.** Fixed weights add up to a risk score. Telephony signals feed in too: failed STIR/SHAKEN attestation +15, non-fixed VoIP +10, and a stated name ("my name is…") that doesn't match Twilio Lookup Caller Name +10. None of them blocks a call on its own.
+   - **Screening (0–39):** normal conversation.
+   - **Review (40–69):** fixed clarifying line, a 3-word liveness phrase to repeat, and one caregiver SMS.
+   - **Containment (peak ≥70):** permanent. The caller hears a neutral line, the caregiver gets an urgent SMS, and the call auto-ends after `DISCONNECT_DELAY_SECONDS` (default 45 s). The caregiver can instead start a neutral containment agent, capped at 60 s in code.
+4. **Kinship check.** A caller claiming to be family triggers an SMS to the caregiver (`YES <code>` / `IMPOSTOR <code>`) and, if a safe word is set, a keypad challenge. IMPOSTOR +50, failed challenge +25, YES plus a correct safe word −40. A familiar voice alone cannot authorize a transfer.
+5. **Caregiver decides.** They watch a live, redacted transcript on the dashboard or reply by SMS. A transfer needs a fresh single-use token bound to that call.
+6. **Intervene after transfer.** The dashboard’s **Contain** action asks Twilio to disconnect the senior and return the caller to containment. If the redirect is unconfirmed, use **Hang up** and check on the senior directly. The optional `SENIOR_TRANSFER_SMS=1` sends a fixed safety text during direct transfer.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    Caller((Caller)) --> Voice[Twilio Programmable Voice]
+    Voice <-->|ConversationRelay| API[FastAPI voice service]
+    API <-->|Redacted turns and evidence| AI[Claude]
+    API --> Risk[Quote checks and fixed risk weights]
+    Lookup[Attestation and optional Lookup] --> Risk
+    Risk <--> State[(Redis call state)]
+    State <--> API
+    Family[Caregiver] <--> Dashboard[Next.js dashboard]
+    Dashboard <-->|Authenticated actions and events| API
+    Family <-->|SMS commands and alerts| Voice
+    Voice <-->|Signed webhooks and call updates| API
+    Voice -->|Approved transfer| Senior((Senior))
+    API -.->|Experimental conference| Coach[Guardian Whisper]
+    Coach -.->|Intended private warning| Senior
+```
 
 ### How it uses Twilio
 
@@ -24,107 +79,84 @@ Seniors who live alone, and the family member who looks out for them. Phones can
 |---|---|
 | **ConversationRelay** | Every inbound call is answered by the Claude screener over the ConversationRelay WebSocket (speech-to-text, text-to-speech, interruptions, keypad digits). The containment agent and the Guardian coach leg also run on it. |
 | **Programmable Voice** (TwiML, REST call updates, status callbacks) | Transfers to the senior with `<Dial>` only after caregiver approval, pulls the caller back into containment, ends calls on `HANGUP`, and reconciles hang-ups from status callbacks. |
-| **Conference** (coaching participant) | Guardian Whisper bridge: the coach leg whispers to the senior only, and the caller can't hear it (behind `WHISPER_BRIDGE=1`, not yet tested on a live call). |
+| **Conference** (coaching participant) | The optional coach targets the senior participant. Audio isolation still needs a two-device test. |
 | **Programmable Messaging** | Review and Urgent alerts to the caregiver; `HANGUP`, `APPROVE`, `YES` and `IMPOSTOR` replies; an optional safety text to the senior. |
 | **Lookup v2** | Line type (non-fixed VoIP +10) and Caller Name (stated name mismatch +10), opt-in. |
 | **STIR/SHAKEN** (`StirVerstat`) | Failed or missing caller attestation adds +15. |
 
-## Three scenarios to try
+## Guardian Whisper
 
-The judge sandbox calls your phone (allowlisted numbers only, one call per number per hour, 3 minute cap). You play the senior while a scripted scammer works on you. Between lines, ScamShield speaks short warnings labelled "Guardian, for you only". Press 9 to leave. A summary SMS afterwards gives the scenario, how many warnings you heard, and whether you pressed 9.
+The screening agent talks to the caller **before transfer**. Guardian Whisper listens **after transfer** and can send a short, fixed warning. Caller speech never becomes the warning text. The coach cannot approve a transfer.
 
-| Scenario | The scammer says | Guardian warnings you hear |
-|---|---|---|
-| **Bank fraud desk** | "This is the fraud department at your bank…", then urgency, a code request, secrecy and a wire transfer | Pressure means scam; never read out codes; real officials never demand secrecy; gift cards, wires and crypto are scams |
-| **Tech-support remote access** | "Your computer is sending us virus alerts…", then "download AnyDesk" and gift-card fees | Banks never ask you to install apps; pressure means scam; gift cards are scams |
-| **Grandson in trouble** | "Grandma? It's me. I'm in trouble…", then secrecy, bail in gift cards and hurry | Real officials never demand secrecy; gift cards are scams; pressure means scam. On the real number, a family claim also starts the kinship check below |
+| Live test | Result and engineering response |
+|---|---|
+| SIP destination | Both phone legs joined. Twilio returned [32009](https://www.twilio.com/docs/api/errors/32009) for the unregistered SIP endpoint. The SIP webhook never received `X-Room`. Keep SIP authentication enabled. |
+| Direct conference participant | The development build connected a [TwiML app directly to the conference](https://www.twilio.com/en-us/changelog/added-support-of-adding-a-twiml-app-directly-to-a-conference). The signed webhook received the room ID and ConversationRelay delivered speech. |
+| Model configuration | A placeholder model ID caused a lookup error. Selecting an available Claude model restored classification. |
+| Final supervised call | The coach received five speech turns, detected a verification-code request and sent the warning. Both numbers shared a handset. We could not verify which participant heard it. No keypad event reached the coach. |
 
-On the real screening number, the same pressure moves the call to **Review** (clarifying questions, a liveness phrase, one caregiver SMS) or **Containment** (fixed neutral line, urgent SMS, the call auto-ends after about 45 s unless the caregiver starts the 60 s containment agent).
+The supervised tests used a preapproved room and skipped inbound screening and caregiver approval delivery. **Do not rely on keypad 9 during live conferences.** The development app now advises hanging up. Hanging up alone does not establish permanent containment.
 
-## How it works
+For the next test, use two consenting participants on independent devices. Keep calls separate, wear headphones and use a fictional request. Check who hears the warning, whether 9 reaches the server and whether the senior disconnects. Check the dashboard state separately. Never use a real code.
+
+## Quantum Evidence Vault
+
+The optional development lab lets a reviewer check whether an incident changed after signing. It uses synthetic calls, isolated credentials and a separate database. Live capture is off by default.
 
 ```mermaid
 flowchart LR
-    Caller((Caller)) -->|calls| Twilio[Twilio number]
-    Twilio -->|STIR/SHAKEN + Lookup line type| Signals[Telephony signals]
-    Twilio <-->|ConversationRelay WebSocket| Relay[ScamShield relay]
-    Relay -->|redacted turns| Claude[Claude screener]
-    Relay -->|redacted turns| Classifier[Claude evidence extractor]
-    Classifier -->|quotes verified in code| Scorer[Fixed-weight scorer]
-    Signals --> Scorer
-    Scorer <--> Redis[(Redis state machine)]
-    Redis --> Dashboard[Caregiver dashboard]
-    Redis -->|Review / Urgent / YES-IMPOSTOR SMS| Caregiver((Caregiver))
-    Caregiver -->|HANGUP / APPROVE / YES / IMPOSTOR| Twilio
-    Dashboard -->|single-use approval| Redis
-    Redis -->|approved transfer only| Senior((Senior))
-    Guardian[Guardian coach leg] -.->|whisper, senior only| Senior
-    Senior -.->|press 9| Redis
+    Events[Selected events] --> Queue[(Redis queue)]
+    Queue --> Worker[Signing worker]
+    Worker -->|Signed manifest and events| DB[(PostgreSQL)]
+    DB --> Reader[Vault reader]
+    Trust[Trusted public keys] --> Reader
+    Reader -->|All checks pass| Export[Signed JSON export]
+    Reader -->|Any check fails| Block[Block export]
 ```
 
-1. **Screen.** A Claude screener greets the caller, says it is an automated assistant, and asks who they are and why they're calling. Caller speech is redacted on arrival, so card numbers, codes and phone numbers never reach Claude.
-2. **Extract, then verify.** A second Claude call tags scam signals with the caller's exact words. Code drops any quote that doesn't appear verbatim in what the caller said.
-3. **Score in code.** Fixed weights add up to a risk score. Telephony signals feed in too: failed STIR/SHAKEN attestation +15, non-fixed VoIP +10, and a stated name ("my name is…") that doesn't match Twilio Lookup Caller Name +10. None of them blocks a call on its own.
-   - **Screening (0–39):** normal conversation.
-   - **Review (40–69):** fixed clarifying line, a 3-word liveness phrase to repeat, and one caregiver SMS.
-   - **Containment (peak ≥70):** permanent. The caller hears a neutral line, the caregiver gets an urgent SMS, and the call auto-ends after `DISCONNECT_DELAY_SECONDS` (default 45 s). The caregiver can instead start a neutral containment agent, capped at 60 s in code.
-4. **Kinship check.** A caller claiming to be family triggers an SMS to the caregiver (`YES <code>` / `IMPOSTOR <code>`) and, if a safe word is set, a keypad challenge. IMPOSTOR +50, failed challenge +25, YES plus a correct safe word −40. A cloned voice alone isn't enough.
-5. **Caregiver decides.** They watch a live, redacted transcript on the dashboard or reply by SMS. A transfer needs a fresh single-use token bound to that call.
-6. **Protect the connected call.** With the Guardian Whisper bridge on (`WHISPER_BRIDGE=1`), an approved call joins a Twilio Conference and a coach leg whispers fixed warnings that only the senior hears ("Never read out codes"). The senior presses **9** to hand the caller to the containment agent and leave. Without the bridge (fallback B), the senior can get one fixed safety text as the call connects (`SENIOR_TRANSFER_SMS=1`), and the caregiver has a **Contain** button that does the same as pressing 9.
+1. The recorder selects risk changes, allowed excerpts and intervention outcomes. It excludes raw audio and unrestricted transcripts. Signing runs after the call closes.
+2. Each event links to the previous event’s SHA-256 digest. The worker signs a manifest containing the incident identity, event count and final digest with **Ed25519** and **ML-DSA-65**. The latter supplies a post-quantum signature on conventional hardware.
+3. The reviewer checks both signatures and recomputes the event chain. In the tampering demo, editing an event leaves the signed manifest intact but breaks the chain, so export fails. Restoring the original restores verification.
 
-## Safety rules (enforced in code, covered by tests)
+A verified record establishes integrity against trusted keys. It cannot prove that fraud occurred, that a warning was heard or that every event was captured. Production use still needs durable recovery, independent checkpoints and protected signing keys.
 
-- **The AI has no call control.** Claude can't transfer, hang up, dial or choose a destination. Only the Redis state machine can.
-- **Every transfer needs caregiver approval:** a single-use token that expires within 5 minutes, is bound to the call and is stored only as a hash. Caller ID and allowlists grant nothing.
-- **No recording.** PII is masked before it reaches Claude, logs, SMS or the dashboard. That covers digits, spoken digits ("four one one one", "double five"), cards, OTPs, phones and emails.
-- **SMS commands avoid carrier opt-out words.** Hangup is `HANGUP <code>`, never STOP, END or CANCEL. Every command is call-bound and replay-protected.
-- **Every Twilio webhook and WebSocket checks `X-Twilio-Signature`.** Every public endpoint is rate-limited, and every call has a maximum duration.
-- **It fails safe.** If Claude, Lookup or Twilio REST fails, the call continues on fixed lines and never goes silent.
+## Safety and privacy
 
-## Major updates built during the hackathon (after Dec 1, 2026)
-
-All of ScamShield was built during the hackathon window. The repo starts on Dec 10, 2026.
-
-- **Dec 10–11:** ConversationRelay screener with streamed replies, Twilio signature checks on webhooks and the WebSocket, quote-verified Claude classifier, Redis state machine with single-use approval tokens, caregiver SMS commands, Next.js live dashboard.
-- **Dec 12–13:** high-risk auto-disconnect, status-callback reconciliation, bounded Twilio REST failures with transfer revert, JSON logs without PII, health probes, CI (Ruff, mypy, coverage gate, Python 3.11 + 3.13), Docker image, v0.2.0.
-- **Dec 18:** ScamShield 2.0 begins. Redaction gaps closed (spoken digits, "double five", separators), dashboard lint/typecheck, bandit and gitleaks in CI, **kinship handshake** (YES/IMPOSTOR SMS and keypad safe word), **STIR/SHAKEN and Lookup line-type signals**.
-- **Dec 19:**
-  - Lookup bounded and cached.
-  - **Grandma Rose retired** for a neutral containment agent with a 60 s hard cap.
-  - **Guardian Whisper policy** and the **press-9 state transition** (not yet wired to a live digit source; waits on the bridge).
-  - **Liveness phrase**, and a dashboard safe-word form.
-  - **Rate limiting** on every public endpoint.
-  - **Judge sandbox**.
-  - A bridged-call teardown bug fixed, and keypad detection enabled on live calls.
-  - Fixes from an independent review (proxy-aware rate limiting, late kinship replies, safe-word try counting).
-  - **Guardian Whisper conference bridge** behind `WHISPER_BRIDGE=1`: the caller waits in a room with a random ID, the senior is dialled, a coaching SIP leg whispers fixed lines, and keypad 9 runs the press-9 path (ADR-027).
-- **Dec 20:**
-  - **Caller-name mismatch signal** (Lookup Caller Name, phrase-matched in code, FR-016.4).
-  - SIP authentication for the coach leg.
-  - **Fallback B**: optional senior safety text on transfer, and a dashboard **Contain** button (ADR-020).
-
-Still to prove live: the Guardian coach leg (audio both ways, the room header, keypad 9 reaching the coach leg). Until that test passes, fallback B is the supported path. The Twilio Agent Connect migration was deferred (ADR-026).
+- Twilio requests require signature validation. Caregiver dashboard actions require authentication. Approval tokens are short-lived, single-use and bound to a call.
+- Redaction reduces exposure of numbers and email addresses. It can miss sensitive data. Use synthetic details for demos and keep access logs off.
+- Optional caller-name checks use a one-hour cache of unsalted hashes. Someone with a candidate list could guess names. Leave `LOOKUP_ENABLED` off unless you accept that trade-off.
+- Keep tokens, phone numbers, signing keys, exports and tunnel credentials out of Git. Never post a dashboard token or test phone number in a public issue.
 
 ## Quick start
 
-You need Docker. Fill in `.env`, then run one command:
+From the repository root, create `.env` only if it does not already exist. Configure the values below before starting Docker Compose.
 
 ```sh
-cp .env.example .env      # Windows: Copy-Item .env.example .env — then fill in real values (.env is gitignored)
+test -f .env || cp .env.example .env
+# Edit .env before continuing.
 docker compose up --build # Redis + backend on 127.0.0.1:8000 + dashboard on 127.0.0.1:3000
 ```
 
 - `GET http://127.0.0.1:8000/readyz` returns `{"status":"ready"}` once Redis is reachable.
 - Sign in to the dashboard at http://localhost:3000 with your `DASHBOARD_TOKEN`.
 
-To work without Docker, use Python 3.11+ and Node 22.12+:
+In PowerShell, create the configuration with `if (!(Test-Path .env)) { Copy-Item .env.example .env }` before editing it.
+
+To run the services locally with Redis in Docker, use Python 3.11+ and Node 22.12+. In PowerShell, start the backend in one terminal.
 
 ```powershell
 python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements-dev.txt -c constraints.txt
 docker compose up -d redis
 .venv\Scripts\python -m uvicorn backend.app.main:app --env-file .env --host 127.0.0.1 --port 8000 --no-access-log
-cd dashboard; npm ci; npm run dev
+```
+
+In a second terminal at the repository root, start the dashboard.
+
+```powershell
+cd dashboard
+npm ci
+npm run dev
 ```
 
 Keep `--no-access-log`: uvicorn access logs are plain text and would record call SIDs.
@@ -136,10 +168,26 @@ Keep `--no-access-log`: uvicorn access logs are plain text and would record call
    - **Call comes in:** `POST {PUBLIC_BASE_URL}/twilio/voice`
    - **Status changes:** `POST {PUBLIC_BASE_URL}/twilio/status`
    - **Message comes in:** `POST {PUBLIC_BASE_URL}/twilio/sms`
-3. Fill in the rest of `.env`. [`.env.example`](.env.example) documents every variable, including the off-by-default flags `LOOKUP_ENABLED`, `SANDBOX_ENABLED`, `SANDBOX_ALLOWLIST`, `WHISPER_BRIDGE` (plus `COACH_SIP_URI` and its SIP credentials) and `SENIOR_TRANSFER_SMS`.
-4. **Set spend caps in Twilio and Anthropic before going live** (see [`docs/DEPLOY.md`](docs/DEPLOY.md)).
+3. Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, `SENIOR_PHONE_NUMBER`, `CAREGIVER_PHONE_NUMBER` and a strong `DASHBOARD_TOKEN`. Use E.164 phone numbers and consenting recipients.
+4. Set `ANTHROPIC_API_KEY` and choose an available `ANTHROPIC_MODEL` that supports structured outputs. Check [the environment template](.env.example) for optional settings.
+5. For the development coach, configure a TwiML app to POST to `{PUBLIC_BASE_URL}/twilio/whisper`. Set `COACH_APP_SID` and `WHISPER_BRIDGE=1` only in a supervised environment. The app takes precedence over SIP.
+6. Review provider pricing, set a test budget and limit call durations. Billing may lag. [Deployment notes](docs/DEPLOY.md) cover hosting and cost controls.
+
+## Three scenarios to try
+
+The optional judge sandbox simulates warnings on a single call. It cannot demonstrate conference privacy. Enable `SANDBOX_ENABLED` and configure `SANDBOX_ALLOWLIST` before using it. The sandbox calls your phone (allowlisted numbers only, one call per number per hour, 3 minute cap). You play the senior while a scripted scammer works on you. Between lines, ScamShield speaks short warnings labelled "Guardian, for you only". Press 9 to leave. A summary SMS afterwards gives the scenario, how many warnings you heard, and whether you pressed 9.
+
+| Scenario | The scammer says | Guardian warnings you hear |
+|---|---|---|
+| **Bank fraud desk** | "This is the fraud department at your bank…", then urgency, a code request, secrecy and a wire transfer | Pressure means scam; never read out codes; real officials never demand secrecy; gift cards, wires and crypto are scams |
+| **Tech-support remote access** | "Your computer is sending us virus alerts…", then "download AnyDesk" and gift-card fees | Banks never ask you to install apps; pressure means scam; gift cards are scams |
+| **Grandson in trouble** | "Grandma? It's me. I'm in trouble…", then secrecy, bail in gift cards and hurry | Real officials never demand secrecy; gift cards are scams; pressure means scam. On the real number, a family claim also starts the kinship check below |
+
+On the real screening number, the same pressure moves the call to **Review** (clarifying questions, a liveness phrase, one caregiver SMS) or **Containment** (fixed neutral line, urgent SMS, the call auto-ends after about 45 s unless the caregiver starts the 60 s containment agent).
 
 ## Tests
+
+The local development build passed **399 Python tests** and **16 dashboard tests** in separate runs. These counts include unpublished features. The public branch’s CI badge tracks the published code.
 
 ```powershell
 .venv\Scripts\python -m pytest -q --cov    # backend: fakeredis + mocks, no network; coverage gate 80%
@@ -180,19 +228,33 @@ docs/                 architecture, deployment, requirements, ADRs, API referenc
 - [`docs/requirements/`](docs/requirements/): requirements, user stories, traceability.
 - [`CHANGELOG.md`](CHANGELOG.md): release notes and known gaps.
 
-## Hackathon submission
+## Development milestones
 
-| Requirement | Where |
-|---|---|
-| Working voice agent on ConversationRelay (Track 1) | [`backend/app/ws_relay.py`](backend/app/ws_relay.py), dial-in number above |
-| What it does, who it's for, how it uses Twilio | Top of this README |
-| Public repo with an open-source license | [MIT](LICENSE) |
-| Demo video under 3 minutes, live call first | Link above |
-| Phone number or hosted trigger for judges | Dial-in number and sandbox link above; dashboard token in the submission form |
-| Architecture write-up | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and the diagram above |
-| Major updates built during the hackathon | [Section above](#major-updates-built-during-the-hackathon-after-dec-1-2026) |
-| One-command setup | `docker compose up --build` ([Quick start](#quick-start)) |
+The project began on December 10, 2026.
 
-## Status
+- **Dec 10–11:** ConversationRelay screener with streamed replies, Twilio signature checks on webhooks and the WebSocket, quote-verified Claude classifier, Redis state machine with single-use approval tokens, caregiver SMS commands, Next.js live dashboard.
+- **Dec 12–13:** high-risk auto-disconnect, status-callback reconciliation, bounded Twilio REST failures with transfer revert, JSON logs without PII, health probes, CI (Ruff, mypy, coverage gate, Python 3.11 + 3.13), Docker image, v0.2.0.
+- **Dec 18:** ScamShield 2.0 begins. Redaction gaps closed (spoken digits, "double five", separators), dashboard lint/typecheck, bandit and gitleaks in CI, **kinship handshake** (YES/IMPOSTOR SMS and keypad safe word), **STIR/SHAKEN and Lookup line-type signals**.
+- **Dec 19:**
+  - Lookup bounded and cached.
+  - **Grandma Rose retired** for a neutral containment agent with a 60 s hard cap.
+  - **Guardian Whisper policy** and the **press-9 state transition**.
+  - **Liveness phrase**, and a dashboard safe-word form.
+  - **Rate limiting** on every public endpoint.
+  - **Judge sandbox**.
+  - A bridged-call teardown bug fixed, and keypad detection enabled on live calls.
+  - Fixes from an independent review (proxy-aware rate limiting, late kinship replies, safe-word try counting).
+  - **Guardian Whisper conference bridge** behind `WHISPER_BRIDGE=1`: the caller waits in a room with a random ID, the senior is dialled, the coach attempts to join, and the handler accepts forwarded keypad events (ADR-027).
+- **Dec 20:**
+  - **Caller-name mismatch signal** (Lookup Caller Name, phrase-matched in code, FR-016.4).
+  - SIP authentication for the coach leg.
+  - **Fallback B**: optional senior safety text on transfer, and a dashboard **Contain** button (ADR-020).
+- **Dec 21:** Tested direct TwiML app coaching on real calls. Verified synthetic vault tampering and recovery separately.
 
-Hackathon project. It has not had a production security review. Known gaps are listed in [`CHANGELOG.md`](CHANGELOG.md). Licensed under [MIT](LICENSE).
+## Next steps
+
+- Verify private playback and keypad routing with independent devices before enabling the bridge outside a supervised test.
+- Repeat the 64-event verification benchmark on Linux. The earlier run exceeded the 10 ms p95 target. A subsequent Windows run passed.
+- Review tenant isolation, retention, backup restoration and key custody before storing real incidents.
+
+ScamShield is a hackathon prototype and has not completed a production security review. Licensed under [MIT](LICENSE).
