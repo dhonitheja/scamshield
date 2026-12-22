@@ -24,12 +24,12 @@ def uid():
     return uuid.uuid4().hex
 
 
-async def worker(port):
+async def worker(port, *, load=False):
     return await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
         "uvicorn",
-        "backend.app.main:app",
+        *(["media_load:offline_app", "--factory"] if load else ["backend.app.main:app"]),
         "--port",
         str(port),
         "--workers",
@@ -60,7 +60,9 @@ async def post(client, port, path, fields):
 
 async def socket(port, path=senior_media.PATH):
     sig = SIGN.compute_signature("wss://offline.invalid" + path, {})
-    return await connect(f"ws://127.0.0.1:{port}" + path, additional_headers={"X-Twilio-Signature": sig}, proxy=None)
+    return await connect(
+        f"ws://127.0.0.1:{port}" + path, additional_headers={"X-Twilio-Signature": sig}, proxy=None, compression=None
+    )
 
 
 async def approve(machine):
@@ -72,11 +74,13 @@ async def approve(machine):
     return room, caller
 
 
-async def attach(client, machine, room, role, port):
+async def attach(client, machine, room, role, port, *, webhook_port=None):
     ticket, sid = uid(), "CA" + uid()
     await machine.redis.set("guardian:link:" + ticket, f"{room}:{role}", ex=30)
     # Webhook and stream deliberately go to different processes.
-    xml = await post(client, B if port == A else A, "/twilio/whisper", {"CallSid": sid, "mediaLink": ticket})
+    xml = await post(
+        client, webhook_port or (B if port == A else A), "/twilio/whisper", {"CallSid": sid, "mediaLink": ticket}
+    )
     token = xml.find(".//Parameter").attrib["value"]
     ws = await socket(port)
     await ws.send(json.dumps({"event": "connected"}))

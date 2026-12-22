@@ -323,6 +323,32 @@ def test_coach_dtmf_nine_hands_caller_to_containment(env):
     assert env["update"].call_count == 2
 
 
+@pytest.mark.parametrize("change", ["contain", "delete", "remap"])
+def test_coach_rechecks_room_after_classification(env, monkeypatch, change):
+    env["transfer"]()
+    room = room_of(env)
+    machine = env["machine"]
+    calls = []
+
+    async def slow_classify(turn_id, turns):
+        calls.append(turn_id)
+        if change == "contain":
+            await machine.escalate(CALLER)
+        elif change == "delete":
+            await machine.redis.delete(hooks.ROOM_PREFIX + room)
+        else:
+            await machine.redis.set(hooks.ROOM_PREFIX + room, SENIOR)
+        return await classified(Category.PAYMENT, "gift cards")(turn_id, turns)
+
+    monkeypatch.setattr(bridge, "classify_turn", slow_classify)
+    monkeypatch.setattr(bridge, "COACH_SECONDS", 0.5)
+    with env["client"].websocket_connect("/ws/whisper", headers=sign(WS)) as ws:
+        setup(ws, room)
+        ws.send_json({"type": "prompt", "last": True, "voicePrompt": "buy gift cards"})
+        assert ws.receive_json() == {"type": "end"}
+    assert calls == [1]
+
+
 def media_start(env, room, role, sid):
     ticket = ("a" if role == "phone" else "b") * 32
     env["call"](env["machine"].redis.set, "guardian:link:" + ticket, f"{room}:{role}")

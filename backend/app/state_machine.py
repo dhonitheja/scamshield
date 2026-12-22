@@ -134,13 +134,26 @@ class CallStateMachine:
         if self.owns_client:
             await self.redis.aclose()
 
-    async def _update(self, call_sid, transition, *, create=False):
+    @staticmethod
+    def _keys(call_sid):
         if not isinstance(call_sid, str) or not call_sid.strip():
             raise ValueError("Missing call SID")
         # Use distinct, same-slot keys regardless of punctuation in a call SID.
         tag = hashlib.sha256(call_sid.encode()).hexdigest()
         key = f"scamshield:{{{tag}}}:state"
         token_key = f"scamshield:{{{tag}}}:approval"
+        return key, token_key
+
+    async def transfer_active(self, call_sid: str, room_key: str) -> bool:
+        """Read both bindings together without refreshing TTLs or contending with escalation."""
+        key, _ = self._keys(call_sid)
+        mapped, raw = await self.redis.mget(room_key, key)
+        if isinstance(mapped, bytes):
+            mapped = mapped.decode()
+        return bool(raw and mapped == call_sid and json.loads(raw)["state"] == CallState.APPROVED_TRANSFER)
+
+    async def _update(self, call_sid, transition, *, create=False):
+        key, token_key = self._keys(call_sid)
         for _ in range(MAX_WATCH_RETRIES):
             async with self.redis.pipeline(transaction=True) as pipe:
                 try:

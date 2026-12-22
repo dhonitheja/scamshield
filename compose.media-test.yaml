@@ -16,6 +16,7 @@ services:
     healthcheck: {disable: true}
     volumes:
       - ./scripts/media_workers_test.py:/app/media_workers_test.py:ro
+      - ./scripts/media_load.py:/app/media_load.py:ro
     command: ["python", "-m", "media_workers_test"]
     environment:
       PUBLIC_BASE_URL: https://offline.invalid

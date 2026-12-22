@@ -59,6 +59,9 @@ jobs:
       - name: Test Guardian Whisper across two isolated workers
         timeout-minutes: 5
         run: docker compose -f compose.media-test.yaml run --build --rm -T check
+      - name: Exercise concurrent Guardian Whisper calls offline
+        timeout-minutes: 5
+        run: docker compose -f compose.media-test.yaml run --rm -T check python -m media_load --calls 10 --seconds 8
       - name: Remove disposable media network and Redis
         if: always()
         run: docker compose -f compose.media-test.yaml down

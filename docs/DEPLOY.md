@@ -30,14 +30,23 @@ For the baseline deployment leave `WHISPER_BRIDGE=0`, `SENIOR_MEDIA_BRIDGE=0`, `
 
 ### Offline media test
 
-From the repository root, run both commands, including cleanup after a failure.
+From the repository root, run the worker checks and load test. Always run the last command for cleanup, including after a failure.
 
 ```sh
 docker compose -f compose.media-test.yaml run --build --rm -T check
+docker compose -f compose.media-test.yaml run --rm -T check python -m media_load --calls 10 --seconds 8
 docker compose -f compose.media-test.yaml down
 ```
 
 The test uses two separate Uvicorn processes, synthetic signed requests and a disposable Redis on a Docker internal network. No host ports, application credentials or phone numbers are needed. Image downloads and builds may require internet access. The test checks audio delivery in both directions, concurrent room isolation, duplicate rejection, keypad authorization, a single-use containment callback and cleanup after killing a worker. It cannot establish what a human listener heard.
+
+### Interpreting the load test
+
+Use 2–60 calls and 4–60 seconds. Each pair of workers handles up to 30 rooms. Each direction sends a tagged 160-byte frame every 20 ms without waiting for delivery. Half the calls press 9 midway through the run, while the others continue. The test checks frame order and contents, containment on the senior's 9, caller handoff, rejection of late prompts and cleanup. The classifier waits 100 ms and returns a fixed signal.
+
+The report shows median, p95, p99 and maximum times. Audio timing starts at actual send. Pacing measures how late the simulator sent each frame. Exit and handoff both start at the senior's 9. The handoff ends when the caller relay receives the containment text.
+
+One local run with `--calls 60 --seconds 20` on four workers delivered all 90,000 frames. Audio p95 was 156 ms and p99 was 330 ms. Handoff p95 was 490 ms. The generator shared the host and missed its send schedule by 82 ms at p95. Before setting a production capacity limit, repeat with an independent load generator on representative infrastructure. These timings exclude carrier, speech recognition, real classification and playback delays.
 
 ### Supervised media trial
 

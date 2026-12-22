@@ -285,9 +285,21 @@ async def coach(ws: WebSocket) -> None:
     started = time.monotonic()
     turn = 0
 
+    async def still_active():
+        if not isinstance(room, str) or not room:
+            return False
+        try:
+            return await asyncio.wait_for(machine.transfer_active(caller, hooks.ROOM_PREFIX + room), 1)
+        except (RedisError, TimeoutError, ValueError, KeyError, TypeError):
+            log.warning("event=whisper_skipped reason=state_unavailable")
+            return False
+
     async def assess(turn_id, text):
         received = time.monotonic()
         found = await categories_for(turn_id, {turn_id: text})
+        # The senior can exit while the classifier is running.
+        if not found or not await still_active():
+            return
         # ponytail: CR does not say who is speaking, so nothing queues; code/payment interrupt anyway (ADR-027)
         choice = decide(found, last_played, time.monotonic(), senior_speaking=False)
         if choice:
@@ -317,6 +329,8 @@ async def coach(ws: WebSocket) -> None:
                 log.info("event=coach_digit_received")
                 await hooks.senior_digit(machine, caller, "9")
             elif kind == "prompt" and msg.get("last"):
+                if not await still_active():
+                    break
                 pending = {t for t in pending if not t.done()}
                 if len(pending) >= MAX_ASSESSMENTS:
                     log.warning("event=whisper_skipped reason=busy")
@@ -329,5 +343,6 @@ async def coach(ws: WebSocket) -> None:
     finally:
         for task in pending:
             task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
         await machine.aclose()
         log.info("event=coach_closed turns=%d", turn)
