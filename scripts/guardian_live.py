@@ -64,9 +64,19 @@ async def run(*, laptop=None, live=False):
         if not live:
             print("Preflight passed. No calls.")
             return
-        for label, number in (("caller", caller), ("senior", senior)):
-            legs.append(dial_participant(c, room, label, me, number))
-            print(label, "dialed", flush=True)
+        if bridge.senior_media.enabled():
+            # Exercise the same Dial/Conference call control as an inbound transfer.
+            call = c.calls.create(
+                from_=me,
+                to=caller,
+                method="POST",
+                timeout=20,
+                time_limit=85,
+                url=f"{hooks.public_origin()}/twilio/test-caller?room={room}",
+            )
+            legs.append(call.sid)
+        else:
+            legs.append(dial_participant(c, room, "caller", me, caller))
         sid = legs[0]
         await machine.start(sid)
         await machine.apply_risk(sid, await machine.begin_turn(sid), 0)
@@ -74,22 +84,35 @@ async def run(*, laptop=None, live=False):
         if not await machine.approve_transfer(sid, token, authenticated=True):
             raise ValueError("test approval")
         await machine.redis.set(key, sid, ex=100)
+        if bridge.senior_media.enabled():
+            phone, target = await bridge.senior_media.dial(
+                machine, room, room, me, senior, limit=80, timeout=20, on_leg=legs.append
+            )
+        else:
+            target = dial_participant(c, room, "senior", me, senior)
+            legs.append(target)
+            phone = target
+        print("Both dialed", flush=True)
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             rooms = c.conferences.list(friendly_name=room, status="in-progress", limit=1)
-            if rooms and {p.call_sid for p in rooms[0].participants.list()} == set(legs):
+            if (
+                rooms
+                and {p.call_sid for p in rooms[0].participants.list()} == {sid, target}
+                and c.calls(phone).fetch().status == "in-progress"
+            ):
                 break
             await asyncio.sleep(1)
         else:
             print("Both endpoints did not join")
-            return
+            raise RuntimeError("incomplete call")
         print("Both joined", flush=True)
         coach = c.conferences(rooms[0].sid).participants.create(
             from_=me,
             **destination,
             label="coach",
             coaching=True,
-            call_sid_to_coach=legs[1],
+            call_sid_to_coach=target,
             beep="false",
             timeout=12,
             time_limit=55,
@@ -105,7 +128,15 @@ async def run(*, laptop=None, live=False):
             if status in ("failed", "completed", "busy", "no-answer", "canceled"):
                 break
             await asyncio.sleep(2)
-        print("state", (await machine.snapshot(sid)).state)
+        # Allow the signed Dial action and returning relay to complete before cleanup.
+        await asyncio.sleep(7)
+        result = await machine.snapshot(sid)
+        phone_status = c.calls(phone).fetch().status
+        print("state", result.state, "phone before cleanup", phone_status)
+        if bridge.senior_media.enabled():
+            print("caller relay attached", bool(result.relay_id))
+            if result.peak_risk < 70 or not result.relay_id or phone_status != "completed":
+                raise RuntimeError("senior exit or caller handoff unverified")
     finally:
         for leg in reversed(legs):
             try:

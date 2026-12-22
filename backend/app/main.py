@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 
 from . import (
     coach_spike,
+    config,
     dashboard_api,
     logging_setup,
     rate_limit,
@@ -24,6 +25,7 @@ logging_setup.configure()
 
 @asynccontextmanager
 async def lifespan(app):
+    config.validate_startup()
     client = state_machine.connect()  # inside the running loop, never at import
     state_machine.shared_redis = client
     try:

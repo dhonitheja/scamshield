@@ -198,8 +198,10 @@ class CallStateMachine:
 
         return await self._update(call_sid, change)
 
-    async def attach(self, call_sid: str, relay_id: str) -> CallSnapshot:
+    async def attach(self, call_sid: str, relay_id: str, *, containment_only: bool = False) -> CallSnapshot:
         def attach_relay(s, digest, pipe, key):
+            if containment_only and (s.state != CallState.CONTAINMENT or s.peak_risk < 70):
+                raise ValueError("Containment required")
             if s.state in (CallState.MESSAGE_CLOSED, CallState.APPROVED_TRANSFER):
                 raise ValueError("Call is closed")
             if s.relay_id is not None:
@@ -210,7 +212,7 @@ class CallStateMachine:
             s.relay_id = relay_id
             return s
 
-        return await self._update(call_sid, attach_relay, create=True)
+        return await self._update(call_sid, attach_relay, create=not containment_only)
 
     async def begin_turn(self, call_sid: str, *, relay_id: str | None = None) -> int:
         def advance(s, digest, pipe, key):

@@ -327,17 +327,25 @@ async def relay(ws: WebSocket) -> None:
             return
         sid = setup["callSid"]
         machine = CallStateMachine.from_env()
-        snapshot = await machine.attach(sid, relay_id)
+        params = setup.get("customParameters")
+        handoff = isinstance(params, dict) and params.get("handoff") == "containment"
+        snapshot = await machine.attach(sid, relay_id, containment_only=handoff)
         attached = True
         log.info("event=call_attached call_ref=%s", call_ref(sid))
-        params = setup.get("customParameters")
         stir = params.get("stir", "") if isinstance(params, dict) else ""
         caller = setup.get("from")
-        track(alerts, telephony_signals(machine, sid, stir if isinstance(stir, str) else "", caller, alerts))
+        contained = snapshot.state == CallState.CONTAINMENT
+        if contained:
+            log.info("event=containment_relay_attached call_ref=%s", call_ref(sid))
+        else:
+            track(alerts, telephony_signals(machine, sid, stir if isinstance(stir, str) else "", caller, alerts))
         dtmf = ""
         session.begin_speech()
-        await session.speak(ws, GREETING, last=True)
-        await publish_call(machine, sid, snapshot, transcript={"role": "assistant", "text": GREETING})
+        opening = CONTAIN if contained else GREETING
+        await session.speak(ws, opening, last=True)
+        if handoff:
+            log.info("event=containment_opening_sent call_ref=%s", call_ref(sid))
+        await publish_call(machine, sid, snapshot, transcript={"role": "assistant", "text": opening})
         loop = asyncio.get_running_loop()
         deadline = loop.time() + SILENCE_SECONDS
         control_at = loop.time() + CONTROL_POLL_SECONDS

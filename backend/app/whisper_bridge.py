@@ -22,6 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSoc
 from redis.exceptions import RedisError
 
 from . import twilio_webhooks as hooks
+from . import senior_media
 from backend.vault.capture import record
 from .classifier import classify_turn, verify
 from .config import public_origin
@@ -34,6 +35,7 @@ from .ws_relay import clean_prompt
 
 router = APIRouter(prefix="/twilio", dependencies=[Depends(require_twilio_form)])
 ws_router = APIRouter()
+ws_router.add_api_websocket_route(senior_media.PATH, senior_media.relay)
 log = logging.getLogger(__name__)
 
 ROOM_RE = re.compile(r"[0-9a-f]{32}")
@@ -99,6 +101,17 @@ async def resume_screening(machine, room):
 
 async def add_senior(machine, room, conference_sid):
     try:
+        if senior_media.enabled():
+            await senior_media.dial(
+                machine,
+                room,
+                conference_sid,
+                hooks.phone("TWILIO_PHONE_NUMBER"),
+                hooks.phone("SENIOR_PHONE_NUMBER"),
+                limit=COACH_SECONDS,
+                timeout=SENIOR_RING_SECONDS,
+            )
+            return
         await hooks.twilio_call(
             create_participant,
             conference_sid,
@@ -179,6 +192,29 @@ async def conference(request: Request) -> Response:
     return Response(status_code=204)
 
 
+@router.post("/conference-exit")
+async def conference_exit(request: Request, room: str = "") -> Response:
+    """Resume only the original caller after a senior-initiated exit."""
+    if not senior_media.enabled():
+        raise HTTPException(404)
+    sid = str((await request.form()).get("CallSid", ""))
+    hangup = Response("<Response><Hangup/></Response>", media_type="application/xml")
+    if not ROOM_RE.fullmatch(room) or not SID_RE.fullmatch(sid):
+        return hangup
+    machine = CallStateMachine.from_env()
+    try:
+        if not await machine.redis.getdel(f"{hooks.ROOM_PREFIX}{room}:exit:{sid}"):
+            return hangup
+        if (await machine.snapshot(sid)).state != CallState.CONTAINMENT:
+            return hangup
+        log.info("event=containment_callback call_ref=%s", call_ref(sid))
+        return Response(hooks.relay_twiml(containment_only=True), media_type="application/xml")
+    except (KeyError, RedisError):
+        return hangup
+    finally:
+        await machine.aclose()
+
+
 @router.post("/senior-leg", status_code=204)
 async def senior_leg(request: Request, room: str = "") -> Response:
     if not enabled():
@@ -200,6 +236,9 @@ async def whisper_voice(request: Request) -> Response:
         raise HTTPException(404)
     fields = await request.form()
     room = str(fields.get("SipHeader_X-Room", ""))
+    ticket = fields.get("mediaLink") or request.query_params.get("mediaLink")
+    if ticket:
+        return await senior_media.response(str(ticket), str(fields.get("CallSid", "")))
     if os.getenv("COACH_APP_SID"):
         room = str(fields.get("coachRoom") or request.query_params.get("coachRoom", ""))
         log.info("event=coach_request room_present=%s", bool(ROOM_RE.fullmatch(room)))
@@ -274,7 +313,7 @@ async def coach(ws: WebSocket) -> None:
             except TimeoutError:
                 break  # hard cap reached: hand the leg back to Twilio below
             kind = msg.get("type") if isinstance(msg, dict) else None
-            if kind == "dtmf" and msg.get("digit") == "9":
+            if kind == "dtmf" and msg.get("digit") == "9" and not senior_media.enabled():
                 log.info("event=coach_digit_received")
                 await hooks.senior_digit(machine, caller, "9")
             elif kind == "prompt" and msg.get("last"):

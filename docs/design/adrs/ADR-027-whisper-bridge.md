@@ -1,6 +1,18 @@
 # ADR-027: Guardian Whisper bridge behind a flag
 
-Status: Partial live validation. Keep the bridge out of production until audio privacy and keypad containment pass.
+Status: Partial live validation. Two independent phones confirmed private warning playback and senior exit. Caller redirection still requires live verification.
+
+## Senior keypad relay
+
+For a supervised single-worker test set `SENIOR_MEDIA_BRIDGE=1`, `WHISPER_BRIDGE=1` and a valid `COACH_APP_SID` in the backend and test harness. Restart the server. The media flag defaults off. Run one ASGI worker because the two sockets share an in-memory room. The backend now processes live phone audio in both directions. Get consent before use. Disable traffic inspection and access logs. Never record stream payloads or log the link tickets.
+
+The relay pairs two signed bidirectional [Twilio Media Streams](https://www.twilio.com/docs/voice/media-streams) at `/ws/senior-media`. A short-lived, single-use ticket binds each connection to its call ID, role and approved room. The conference coach targets the conference side of the pair. Only the phone side can send the containment command. The app stops forwarding audio and closes the senior connection on 9. The caller's risk lock persists if Twilio cannot redirect the caller.
+
+In the two-device trial the senior alone heard the warning. The senior reported disconnection after pressing 9. The backend recorded the keypad event and entered containment. Twilio returned HTTP 400 on both REST redirect attempts.
+
+The revised senior path closes the phone stream and locks the caller into containment. It stores a 60-second authorization bound to the room and caller, then closes the conference stream. Twilio's signed Dial action posts to `/twilio/conference-exit`. This callback consumes the authorization independently of conference cleanup and checks the caller's current state. Ordinary exits, mismatches and replays hang up. A returning containment relay cannot create a new screening session if the original state has expired. The caregiver action still uses a REST redirect.
+
+The revised handoff has passed offline tests. Follow the [deployment checks](../../DEPLOY.md) before treating it as live-verified.
 
 ## Supervised test, 2026-12-21 UTC
 

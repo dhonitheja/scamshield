@@ -15,6 +15,25 @@ ScamShield needs a **persistent public HTTPS origin**. Twilio signs every webhoo
 - **One backend instance**, or several that share one Redis. All call state lives in Redis. The rate limiter is per process, so its limits multiply with the instance count.
 - **Redis 7.x** with Streams and `GETDEL`, private to the backend, with persistence off (call state is short-lived and redacted).
 
+## Production checks
+
+Set `SCAMSHIELD_ENV=production` in the deployed environment. Development remains the default. Startup rejects missing or example credentials, a short dashboard token, invalid or overlapping destinations, and active demo routes. Use a unique random dashboard token of at least 32 characters. Keep the judge sandbox in a separate development deployment.
+
+Run the following before routing calls. The configuration check uses the container environment and prints no credential values. It cannot check model access, carrier routing, consent, billing limits or the reachability of a public host.
+
+```sh
+docker compose build backend
+docker compose run --rm --no-deps -e SCAMSHIELD_ENV=production backend python -c "from backend.app.config import validate_startup; validate_startup()"
+```
+
+For the baseline deployment leave `WHISPER_BRIDGE=0`, `SENIOR_MEDIA_BRIDGE=0`, `EVIDENCE_VAULT_ENABLED=0` and `VAULT_CAPTURE_APPROVED=0`. Keep the synthetic vault lab separate.
+
+### Supervised media trial
+
+Use a dedicated staging host, one ASGI worker (`WEB_CONCURRENCY=1`) and **one replica**. The two sockets share process memory. Redis cannot join them across replicas. The worker setting cannot detect an external supervisor or extra replicas. Forward signed POST requests to `/twilio/conference-exit` and WebSocket upgrades to `/ws/senior-media` without changing the path or query. Disable proxy access logs and request capture. See [ADR-027](design/adrs/ADR-027-whisper-bridge.md) for flags and consent requirements.
+
+On 9, check for `senior_keypad_received`, `containment_requested`, `containment_callback`, `containment_relay_attached` and `containment_opening_sent`. Confirm the senior disconnected before cleanup and the caller heard the neutral response. A risk lock alone cannot verify this. If either check fails, stop new trial calls, end or drain existing calls, disable both bridge flags, recreate the backend and verify direct transfer in staging before resuming service.
+
 ## Simplest setup: one VM
 
 1. Get a small Linux VM and a DNS name pointing at it, such as `scamshield.example.com`.

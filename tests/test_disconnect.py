@@ -188,7 +188,8 @@ def test_reattach_to_contained_call_disconnects(system):
 
     system.client.portal.call(seed)
     with connect(system.client) as ws:
-        setup(ws, SID)
+        ws.send_json({"type": "setup", "callSid": SID, "from": FAMILY, "to": LINE})
+        assert ws.receive_json()["token"] == ws_relay.CONTAIN
         expect_end(ws)
     system.update.assert_called_once_with(SID, status="completed")
     assert state(system).state == CallState.MESSAGE_CLOSED

@@ -164,14 +164,16 @@ async def twilio_call(fn, *args, attempts=1, **kw):
         try:
             return await asyncio.to_thread(fn, *args, **kw)
         except Exception as exc:
-            # Twilio errors echo numbers and SIDs: class and HTTP status only.
+            # Avoid provider messages that can echo phone numbers and SIDs.
+            code = getattr(exc, "code", None)
             log.error(
-                "event=twilio_error op=%s attempt=%d/%d error_class=%s http_status=%s",
+                "event=twilio_error op=%s attempt=%d/%d error_class=%s http_status=%s provider_code=%s",
                 getattr(fn, "__name__", "twilio"),
                 attempt,
                 attempts,
                 type(exc).__name__,
                 getattr(exc, "status", None),
+                f"E{code}" if isinstance(code, int) and 10000 <= code <= 99999 else "unknown",
             )
         if attempt < attempts:
             await asyncio.sleep(TWILIO_RETRY_BACKOFF_SECONDS)
@@ -251,10 +253,20 @@ def whisper_bridge_on() -> bool:
     return os.getenv("WHISPER_BRIDGE") == "1"
 
 
-def relay_twiml() -> str:
+def conference_dial(root, room):
+    dial = ET.SubElement(root, "Dial")
+    if whisper_bridge_on() and os.getenv("SENIOR_MEDIA_BRIDGE") == "1":
+        dial.set("action", f"{public_origin()}/twilio/conference-exit?room={room}")
+        dial.set("method", "POST")
+    return dial
+
+
+def relay_twiml(*, containment_only=False) -> str:
     root = ET.Element("Response")
     connect = ET.SubElement(root, "Connect")
-    ET.SubElement(connect, "ConversationRelay", url=relay_url(), interruptible="speech", dtmfDetection="true")
+    relay = ET.SubElement(connect, "ConversationRelay", url=relay_url(), interruptible="speech", dtmfDetection="true")
+    if containment_only:
+        ET.SubElement(relay, "Parameter", name="handoff", value="containment")
     return ET.tostring(root, encoding="unicode")
 
 
@@ -270,7 +282,7 @@ async def transfer_call(machine, sid, token):
         room = uuid.uuid4().hex
         await machine.redis.set(ROOM_PREFIX + room, sid, ex=CALL_STATE_TTL_SECONDS)
         conference = ET.SubElement(
-            ET.SubElement(root, "Dial"),
+            conference_dial(root, room),
             "Conference",
             participantLabel="caller",
             endConferenceOnExit="true",  # press 9 moves the caller out, which ends the room and drops the senior
@@ -346,22 +358,31 @@ async def hangup_call(machine, sid):
 async def senior_digit(machine, sid, digits):
     """Senior's keypad on a bridged call. Exactly "9" pulls the caller back to the relay (containment) and drops
     the senior's leg; any other input, or a 9 when not bridged, is ignored. Code decides; no model is involved.
-    Called by the whisper coach leg's DTMF (whisper_bridge, ADR-027); whether that leg receives the senior's digits
-    is unproven live (ADR-020)."""
+    With SENIOR_MEDIA_BRIDGE the authenticated senior stream supplies digits directly (ADR-027)."""
     if digits != "9":
         return False
     return await contain_bridged(machine, sid, by="senior")
 
 
-async def contain_bridged(machine, sid, *, by):
+async def contain_bridged(machine, sid, *, by, media_room=None):
     """Pull a bridged caller back to the relay in permanent containment, dropping the senior. `by` is "senior"
     (keypad 9) or "caregiver" (dashboard Contain, fallback B). False when the call is not bridged."""
+    if media_room is not None and by != "senior":
+        raise ValueError("Only the senior media stream can request a conference exit")
     try:
         snapshot = await machine.escalate(sid)
     except (KeyError, ValueError):
         return False  # not bridged, unknown, or already escalated: a repeated 9 does nothing
+    if media_room is not None:
+        # Conference-end may remove the room mapping before Dial.action runs.
+        # Keep a separate, short-lived call-bound authorization for the handoff.
+        await machine.redis.set(f"{ROOM_PREFIX}{media_room}:exit:{sid}", "1", ex=60)
     with suppress(RedisError):
         await publish_call(machine, sid, snapshot)
+    if media_room is not None:
+        log.info("event=containment_requested call_ref=%s by=senior", call_ref(sid))
+        record(sid, "action", actor=by, action="contain", outcome="authorized")
+        return True
     try:
         # Replacing the caller's TwiML ends the <Dial>, which removes the senior. Idempotent, so 2 attempts.
         await twilio_call(update_call, sid, twiml=relay_twiml(), attempts=2)
@@ -376,13 +397,18 @@ async def contain_bridged(machine, sid, *, by):
         log.info("event=call_contained call_ref=%s by=%s", call_ref(sid), by)
         record(sid, "action", actor=by, action="contain", outcome="accepted")
         notice = "the senior pressed 9. The phone service accepted the redirect."
-    if by == "senior" and os.getenv("CAREGIVER_PHONE_NUMBER"):  # the caregiver who pressed Contain already knows
+    if by == "senior":
+        await notify_senior_exit(machine, sid, notice)
+    return True
+
+
+async def notify_senior_exit(machine, sid, notice):
+    if os.getenv("CAREGIVER_PHONE_NUMBER"):
         try:
             code = await issue_code(machine, sid)
             await twilio_call(send_sms, f"Urgent: {notice} Reply HANGUP {code}.")
         except Exception as exc:
             log.error("event=alert_failed error_class=%s", type(exc).__name__)
-    return True
 
 
 @router.post("/sms")

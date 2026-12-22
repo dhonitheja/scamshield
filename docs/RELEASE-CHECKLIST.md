@@ -10,13 +10,17 @@ Tick each box in order. Steps marked 💲 spend money or contact real phones, so
 - [ ] CHANGELOG "Unreleased" is moved to a version (for example `0.3.0`) and tagged.
 
 ## Deploy (see docs/DEPLOY.md)
+- [ ] Run the production configuration check in the release image. Verify `/readyz` with private Redis and confirm unsigned Twilio webhooks receive HTTP 403.
+- [ ] Disable demo routes in production. Run the judge sandbox only in a separate development deployment.
+- [ ] If trialing the media relay, verify one replica, one ASGI worker, no audio recording, disabled proxy logging and consent from all participants.
 - [ ] Persistent TLS host is live, `PUBLIC_BASE_URL` matches it exactly, and `/readyz` is OK over HTTPS.
 - [ ] 💲 Spend caps are set: Anthropic monthly spend limit, Twilio usage trigger, low balance with auto-recharge off.
 - [ ] Twilio number webhooks are set: voice `/twilio/voice`, status `/twilio/status`, messaging `/twilio/sms`. Recording is off.
 - [ ] `DASHBOARD_TOKEN` is long and random. `CAREGIVER_PHONE_NUMBER` and `SENIOR_PHONE_NUMBER` are set (verified caller IDs on a trial account).
-- [ ] Sandbox: `SANDBOX_ENABLED=1`, `SANDBOX_ALLOWLIST` holds only the judges' or your own numbers, and `SANDBOX_HOURLY_CAP` is set.
+- [ ] In the isolated demo only, restrict `SANDBOX_ALLOWLIST` to consenting test phones and set `SANDBOX_HOURLY_CAP`.
 
 ## Live proof (💲, real calls)
+- [ ] On independent phones verify private warning audio, press 9, confirm senior disconnect before cleanup and confirm the caller hears the containment response. Check the signed callback and relay events in the deployment guide.
 - [ ] Legitimate caller → low risk → dashboard approve → senior phone rings.
 - [ ] Review band → clarifying line, liveness phrase, one Review SMS with `HANGUP` and `APPROVE`.
 - [ ] Scam caller → containment line, one Urgent SMS, call ends within about 45 s, or 60 s with the containment agent on.

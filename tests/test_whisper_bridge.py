@@ -321,3 +321,91 @@ def test_coach_dtmf_nine_hands_caller_to_containment(env):
     assert env["state"]() == CallState.CONTAINMENT
     assert "wss://demo.test/ws/relay" in env["update"].call_args.kwargs["twiml"]
     assert env["update"].call_count == 2
+
+
+def media_start(env, room, role, sid):
+    ticket = ("a" if role == "phone" else "b") * 32
+    env["call"](env["machine"].redis.set, "guardian:link:" + ticket, f"{room}:{role}")
+    fields = {"mediaLink": ticket, "CallSid": sid}
+    xml = env["post"]("/twilio/whisper", fields).text
+    assert "<Stream" not in env["post"]("/twilio/whisper", fields).text
+    token = re.search(r'value="([0-9a-f]{32})"', xml)[1]
+    return {
+        "event": "start",
+        "start": {"callSid": sid, "streamSid": "MZ" + role, "customParameters": {"ticket": token}},
+    }
+
+
+def test_only_senior_media_can_trigger_containment(env, monkeypatch):
+    monkeypatch.setenv("SENIOR_MEDIA_BRIDGE", "1")
+    env["transfer"]()
+    room = room_of(env)
+    path = bridge.senior_media.PATH
+    headers = sign(bridge.senior_media.url())
+    with env["client"].websocket_connect("/ws/whisper", headers=sign(WS)) as coach:
+        setup(coach, room)
+        coach.send_json({"type": "dtmf", "digit": "9"})
+    with (
+        env["client"].websocket_connect(path, headers=headers) as phone,
+        env["client"].websocket_connect(path, headers=headers) as peer,
+    ):
+        phone.send_json(media_start(env, room, "phone", SENIOR))
+        peer.send_json(media_start(env, room, "conference", COACH_LEG))
+        peer.send_json({"event": "dtmf", "streamSid": "MZconference", "dtmf": {"digit": "9"}})
+        phone.send_json({"event": "dtmf", "streamSid": "MZphone", "dtmf": {"digit": "5"}})
+        for source, target, src, dst in [(phone, peer, "phone", "conference"), (peer, phone, "conference", "phone")]:
+            source.send_json({"event": "media", "streamSid": "MZ" + src, "media": {"payload": "AQ=="}})
+            assert target.receive_json() == {"event": "media", "streamSid": "MZ" + dst, "media": {"payload": "AQ=="}}
+        assert env["state"]() == CallState.APPROVED_TRANSFER
+        phone.send_json({"event": "dtmf", "streamSid": "MZphone", "dtmf": {"digit": "9"}})
+        assert phone.receive()["type"] == "websocket.close"
+        assert peer.receive()["type"] == "websocket.close"
+        assert env["state"]() == CallState.CONTAINMENT
+        assert env["update"].call_count == 1  # no racing REST redirect
+    assert not bridge.senior_media._pairs
+    assert f"/twilio/conference-exit?room={room}" in env["update"].call_args.kwargs["twiml"]
+    env["call"](env["machine"].redis.delete, hooks.ROOM_PREFIX + room)
+    path = "/twilio/conference-exit"
+    query = f"?room={room}"
+    assert env["client"].post(path + query, data={"CallSid": CALLER}).status_code == 403
+    assert "<Hangup" in env["post"](path, {"CallSid": SENIOR}, query).text
+    assert "<Hangup" in env["post"](path, {"CallSid": CALLER}, "?room=" + "0" * 32).text
+    assert 'name="handoff" value="containment"' in env["post"](path, {"CallSid": CALLER}, query).text
+    assert "<Hangup" in env["post"](path, {"CallSid": CALLER}, query).text
+    from backend.app.ws_relay import CONTAIN
+
+    with env["client"].websocket_connect("/ws/relay", headers=sign("wss://demo.test/ws/relay")) as ws:
+        ws.send_json({"type": "setup", "callSid": CALLER, "customParameters": {"handoff": "containment"}})
+        assert ws.receive_json()["token"] == CONTAIN
+
+
+def test_expired_handoff_never_restarts_screening(env):
+    with env["client"].websocket_connect("/ws/relay", headers=sign("wss://demo.test/ws/relay")) as ws:
+        ws.send_json({"type": "setup", "callSid": CALLER, "customParameters": {"handoff": "containment"}})
+        assert ws.receive()["code"] == 1008
+    with pytest.raises(KeyError):
+        env["state"]()
+
+
+def test_normal_conference_exit_hangs_up(env, monkeypatch):
+    monkeypatch.setenv("SENIOR_MEDIA_BRIDGE", "1")
+    env["transfer"]()
+    room = room_of(env)
+    path = "/twilio/conference-exit"
+    query = f"?room={room}"
+    assert "<Hangup" in env["post"](path, {"CallSid": CALLER}, query).text
+    env["call"](env["machine"].redis.set, f"{hooks.ROOM_PREFIX}{room}:exit:{CALLER}", "1")
+    assert "<Hangup" in env["post"](path, {"CallSid": CALLER}, query).text
+    monkeypatch.delenv("SENIOR_MEDIA_BRIDGE")
+    assert env["post"](path, {"CallSid": CALLER}, query).status_code == 404
+
+
+def test_media_rejects_wrong_call(env, monkeypatch):
+    monkeypatch.setenv("SENIOR_MEDIA_BRIDGE", "1")
+    env["transfer"]()
+    start = media_start(env, room_of(env), "phone", SENIOR)
+    start["start"]["callSid"] = CALLER
+    with env["client"].websocket_connect(bridge.senior_media.PATH, headers=sign(bridge.senior_media.url())) as ws:
+        ws.send_json(start)
+        assert ws.receive()["type"] == "websocket.close"
+    assert not bridge.senior_media._pairs

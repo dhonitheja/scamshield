@@ -93,7 +93,7 @@ The screening agent talks to the caller **before transfer**. Guardian Whisper li
 | SIP destination | Both phone legs joined. Twilio returned [32009](https://www.twilio.com/docs/api/errors/32009) for the unregistered SIP endpoint. The SIP webhook never received `X-Room`. Keep SIP authentication enabled. |
 | Direct conference participant | The development build connected a [TwiML app directly to the conference](https://www.twilio.com/en-us/changelog/added-support-of-adding-a-twiml-app-directly-to-a-conference). The signed webhook received the room ID and ConversationRelay delivered speech. |
 | Model configuration | A placeholder model ID caused a lookup error. Selecting an available Claude model restored classification. |
-| Final supervised call | The coach received five speech turns, detected a verification-code request and sent the warning. Both numbers shared a handset. We could not verify which participant heard it. No keypad event reached the coach. |
+| Two-device media trial | Only the senior reported hearing the warning. Pressing 9 disconnected the senior and triggered containment. Twilio rejected the caller redirect. The revised completion callback has passed offline tests only. |
 
 The supervised tests used a preapproved room and skipped inbound screening and caregiver approval delivery. **Do not rely on keypad 9 during live conferences.** The development app now advises hanging up. Hanging up alone does not establish permanent containment.
 
@@ -187,7 +187,7 @@ On the real screening number, the same pressure moves the call to **Review** (cl
 
 ## Tests
 
-The local regression suite passed **399 Python tests** and **16 dashboard tests**. The CI badge tracks the published code.
+The local regression suite passed **423 Python tests** and **16 dashboard tests**. The CI badge tracks the published code.
 
 ```powershell
 .venv\Scripts\python -m pytest -q --cov    # backend: fakeredis + mocks, no network; coverage gate 80%
@@ -253,7 +253,7 @@ The project began on December 10, 2026.
 
 ## Next steps
 
-- Verify private playback and keypad routing with independent devices before enabling the bridge outside a supervised test.
+- Verify the caller hears the containment response after 9 and confirm senior disconnection before test cleanup. Keep the media bridge limited to supervised single-worker trials.
 - Repeat the 64-event verification benchmark on Linux. The earlier run exceeded the 10 ms p95 target. A subsequent Windows run passed.
 - Review tenant isolation, retention, backup restoration and key custody before storing real incidents.
 
