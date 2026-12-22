@@ -211,7 +211,7 @@ If a containment redirect fails, the risk lock remains in place. A caregiver req
 
 3. The backend adds a TwiML app participant as coach, targeting the senior side of the conference. The app receives the opaque room ID as coachRoom.
 
-4. The signed webhook and coach WebSocket each check that the room maps to an approved transfer. The optional media relay connects two signed streams in the same worker.
+4. The signed webhook and coach WebSocket each check that the room maps to an approved transfer. The optional media relay uses Redis Pub/Sub to connect signed streams across workers.
 
 5. The application chooses a fixed warning. Only the senior phone stream can initiate containment in media mode. Pressing 9 releases the senior. The signed Dial action checks a one-time authorization before returning the caller to the containment relay.
 
@@ -261,7 +261,7 @@ Signatures establish integrity relative to trusted keys. They do not guarantee t
 |Run automated tests|Python 3.11 or 3.13, a virtual environment, development dependencies, Node.js 22 and npm. Most provider interactions use test doubles.|
 |Run the vault lab|Docker Desktop with Linux containers, Python 3.13, loopback port 3317, local test keys and Chrome with Playwright for the browser test.|
 |Run a live pilot|A stable HTTPS and WSS host, private Redis, a voice and messaging number, Twilio credentials, Anthropic access, a caller and separate senior and caregiver endpoints.|
-|Test private coaching|A TwiML app, signed conference callbacks, one backend worker, two independent devices and a way to end all legs.|
+|Test private coaching|A TwiML app, signed conference callbacks, shared private Redis, two independent devices and a way to end all legs.|
 
 ## People and responsibilities
 
@@ -320,9 +320,9 @@ Replace HOST below with the public host used by PUBLIC_BASE_URL. Preserve HTTPS 
 
 ## Project-specific setup
 
-For a supervised test, use one backend replica with one worker. Set COACH_APP_SID to the SID of the TwiML application configured above. Keep production credentials in a secret manager.
+For a supervised test, connect all backend workers to the same private Redis. Set COACH_APP_SID to the SID of the TwiML application configured above. Keep production credentials in a secret manager.
 ```dotenv
-WEB_CONCURRENCY=1
+WEB_CONCURRENCY=2
 SENIOR_MEDIA_BRIDGE=1
 WHISPER_BRIDGE=1
 ```

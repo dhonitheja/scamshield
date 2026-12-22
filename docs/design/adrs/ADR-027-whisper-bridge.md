@@ -4,7 +4,9 @@ Status: Partial live validation. Two independent phones confirmed private warnin
 
 ## Senior keypad relay
 
-For a supervised single-worker test set `SENIOR_MEDIA_BRIDGE=1`, `WHISPER_BRIDGE=1` and a valid `COACH_APP_SID` in the backend and test harness. Restart the server. The media flag defaults off. Run one ASGI worker because the two sockets share an in-memory room. The backend now processes live phone audio in both directions. Get consent before use. Disable traffic inspection and access logs. Never record stream payloads or log the link tickets.
+For a supervised test set `SENIOR_MEDIA_BRIDGE=1`, `WHISPER_BRIDGE=1` and a valid `COACH_APP_SID` in the backend and test harness. Restart the server. The media flag defaults off. Get consent before use. Disable traffic inspection, command capture and access logs. Never record stream payloads or log the link tickets.
+
+Workers subscribe to a new random channel per connection before claiming a room and role in Redis. A six-second lease renews every second. A transaction checks ownership before renewal or removal. The media sockets stay on their original workers. Pub/Sub carries only transient frames and a stop signal. The application writes no audio to Redis keys or streams. Missing frames are dropped. The relay closes if the peer changes, its lease expires, the room mapping disappears or Redis stops responding. A missing initial peer has 45 seconds to join. The offline [two-process check](../../DEPLOY.md#offline-media-test) verifies this architecture without live calls.
 
 The relay pairs two signed bidirectional [Twilio Media Streams](https://www.twilio.com/docs/voice/media-streams) at `/ws/senior-media`. A short-lived, single-use ticket binds each connection to its call ID, role and approved room. The conference coach targets the conference side of the pair. Only the phone side can send the containment command. The app stops forwarding audio and closes the senior connection on 9. The caller's risk lock persists if Twilio cannot redirect the caller.
 

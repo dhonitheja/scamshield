@@ -362,7 +362,7 @@ def test_only_senior_media_can_trigger_containment(env, monkeypatch):
         assert peer.receive()["type"] == "websocket.close"
         assert env["state"]() == CallState.CONTAINMENT
         assert env["update"].call_count == 1  # no racing REST redirect
-    assert not bridge.senior_media._pairs
+    assert not env["call"](env["machine"].redis.keys, "guardian:media:*")
     assert f"/twilio/conference-exit?room={room}" in env["update"].call_args.kwargs["twiml"]
     env["call"](env["machine"].redis.delete, hooks.ROOM_PREFIX + room)
     path = "/twilio/conference-exit"
@@ -408,4 +408,57 @@ def test_media_rejects_wrong_call(env, monkeypatch):
     with env["client"].websocket_connect(bridge.senior_media.PATH, headers=sign(bridge.senior_media.url())) as ws:
         ws.send_json(start)
         assert ws.receive()["type"] == "websocket.close"
-    assert not bridge.senior_media._pairs
+    assert not env["call"](env["machine"].redis.keys, "guardian:media:*")
+
+
+def test_media_stale_owner_cannot_renew_or_delete_successor(env):
+    media = bridge.senior_media
+    redis = env["machine"].redis
+    key = media.lease_key("a" * 32, "phone")
+
+    async def replace():
+        await redis.set(key, b"old", ex=1)
+        assert await media.maintain(redis, key, b"old")
+        assert await redis.ttl(key) >= media.LEASE_SECONDS - 1
+        await redis.set(key, b"new", ex=30)
+        assert not await media.maintain(redis, key, b"old")
+        assert not await media.maintain(redis, key, b"old", release=True)
+        assert await redis.get(key) == b"new"
+        assert await redis.ttl(key) > media.LEASE_SECONDS
+        assert await media.maintain(redis, key, b"new", release=True)
+        assert await redis.get(key) is None
+
+    env["call"](replace)
+
+
+def test_media_missing_peer_expires_without_containment(env, monkeypatch):
+    monkeypatch.setenv("SENIOR_MEDIA_BRIDGE", "1")
+    media = bridge.senior_media
+    monkeypatch.setattr(media, "PAIR_SECONDS", 0.15)
+    env["transfer"]()
+    room = room_of(env)
+    with env["client"].websocket_connect(media.PATH, headers=sign(media.url())) as ws:
+        ws.send_json(media_start(env, room, "phone", SENIOR))
+        assert ws.receive()["type"] == "websocket.close"
+    assert env["state"]() == CallState.APPROVED_TRANSFER
+    assert not env["call"](env["machine"].redis.keys, "guardian:media:*")
+
+
+def test_media_room_revoked_ends_both_connections(env, monkeypatch):
+    monkeypatch.setenv("SENIOR_MEDIA_BRIDGE", "1")
+    media = bridge.senior_media
+    env["transfer"]()
+    room = room_of(env)
+    headers = sign(media.url())
+    with (
+        env["client"].websocket_connect(media.PATH, headers=headers) as phone,
+        env["client"].websocket_connect(media.PATH, headers=headers) as conference,
+    ):
+        phone.send_json(media_start(env, room, "phone", SENIOR))
+        conference.send_json(media_start(env, room, "conference", COACH_LEG))
+        phone.send_json({"event": "media", "streamSid": "MZphone", "media": {"payload": "AQ=="}})
+        assert conference.receive_json()["streamSid"] == "MZconference"
+        env["call"](env["machine"].redis.delete, hooks.ROOM_PREFIX + room)
+        assert phone.receive()["type"] == "websocket.close"
+        assert conference.receive()["type"] == "websocket.close"
+    assert not env["call"](env["machine"].redis.keys, "guardian:media:*")

@@ -28,9 +28,24 @@ docker compose run --rm --no-deps -e SCAMSHIELD_ENV=production backend python -c
 
 For the baseline deployment leave `WHISPER_BRIDGE=0`, `SENIOR_MEDIA_BRIDGE=0`, `EVIDENCE_VAULT_ENABLED=0` and `VAULT_CAPTURE_APPROVED=0`. Keep the synthetic vault lab separate.
 
+### Offline media test
+
+From the repository root, run both commands, including cleanup after a failure.
+
+```sh
+docker compose -f compose.media-test.yaml run --build --rm -T check
+docker compose -f compose.media-test.yaml down
+```
+
+The test uses two separate Uvicorn processes, synthetic signed requests and a disposable Redis on a Docker internal network. No host ports, application credentials or phone numbers are needed. Image downloads and builds may require internet access. The test checks audio delivery in both directions, concurrent room isolation, duplicate rejection, keypad authorization, a single-use containment callback and cleanup after killing a worker. It cannot establish what a human listener heard.
+
 ### Supervised media trial
 
-Use a dedicated staging host, one ASGI worker (`WEB_CONCURRENCY=1`) and **one replica**. The two sockets share process memory. Redis cannot join them across replicas. The worker setting cannot detect an external supervisor or extra replicas. Forward signed POST requests to `/twilio/conference-exit` and WebSocket upgrades to `/ws/senior-media` without changing the path or query. Disable proxy access logs and request capture. See [ADR-027](design/adrs/ADR-027-whisper-bridge.md) for flags and consent requirements.
+Set `WEB_CONCURRENCY` to a positive integer, for example `2`. All workers and replicas must use the same private Redis service, database, public origin, authentication settings and bridge flags. The two WebSockets can land on different workers without sticky sessions. Drain existing calls before switching from the old process-local version. Losing a worker ends affected audio sessions. It cannot migrate an open WebSocket.
+
+Redis now handles live audio via Pub/Sub. Use a dedicated Redis instance with restricted clients, TLS across hosts and credentials supplied by a secret manager. Allow the backend to subscribe and publish on `guardian:audio:*` and to manage its short-lived keys. Disable command capture, including Redis slow logging of payloads, and never use MONITOR on live traffic. Logical Redis databases alone do not isolate Pub/Sub. Budget one additional subscriber connection per active media socket. Monitor connection limits, network latency and worker restarts without logging audio or ticket values.
+
+Forward signed POST requests to `/twilio/conference-exit` and WebSocket upgrades to `/ws/senior-media` without changing the path or query. Disable proxy access logs and request capture. See [ADR-027](design/adrs/ADR-027-whisper-bridge.md) for flags and consent requirements.
 
 On 9, check for `senior_keypad_received`, `containment_requested`, `containment_callback`, `containment_relay_attached` and `containment_opening_sent`. Confirm the senior disconnected before cleanup and the caller heard the neutral response. A risk lock alone cannot verify this. If either check fails, stop new trial calls, end or drain existing calls, disable both bridge flags, recreate the backend and verify direct transfer in staging before resuming service.
 

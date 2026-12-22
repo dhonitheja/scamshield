@@ -1,14 +1,14 @@
-"""Single-worker, opt-in two-way media relay. No recordings or transcript storage."""
+"""Cross-worker, opt-in two-way media relay. No recordings or transcript storage."""
 
 import asyncio
 import logging
 import os
 import uuid
 from contextlib import suppress
-from dataclasses import dataclass, field
 from xml.etree import ElementTree as ET
 
 from fastapi import Response, WebSocket, WebSocketDisconnect
+from redis.exceptions import RedisError
 
 from . import twilio_webhooks as hooks
 from .config import public_origin
@@ -18,13 +18,6 @@ from .state_machine import CallStateMachine
 log = logging.getLogger(__name__)
 
 
-@dataclass
-class Room:
-    sockets: dict[str, tuple[WebSocket, str]] = field(default_factory=dict)
-    exiting: bool = False
-
-
-_pairs: dict[str, Room] = {}
 PATH = "/ws/senior-media"
 
 
@@ -107,6 +100,123 @@ async def response(ticket, call_sid):
     return Response(ET.tostring(root), media_type="application/xml")
 
 
+LEASE_SECONDS = 6
+PAIR_SECONDS = 45
+IO_SECONDS = 2
+
+
+def lease_key(room, role):
+    return f"guardian:media:{{{room}}}:{role}"
+
+
+def channel(nonce):
+    # Redis Pub/Sub spans logical databases. Each receiver has a fresh, random channel.
+    return b"guardian:audio:" + nonce
+
+
+async def maintain(redis, key, owner, *, release=False):
+    """Never renew or delete a replacement worker's lease."""
+    async with redis.pipeline(transaction=True) as pipe:
+        await pipe.watch(key)
+        if await pipe.get(key) != owner:
+            return False
+        pipe.multi()
+        if release:
+            pipe.delete(key)
+        else:
+            pipe.expire(key, LEASE_SECONDS)
+        return bool((await pipe.execute())[0])
+
+
+async def forward(ws, stream, machine, room, role, caller, owner, sub):
+    redis = machine.redis
+    other = "phone" if role == "conference" else "conference"
+    peer_key = lease_key(room, other)
+    peer = None
+    ready = asyncio.Event()
+
+    async def monitor():
+        nonlocal peer
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + PAIR_SECONDS
+        refresh = 0.0
+        while True:
+            async with asyncio.timeout(IO_SECONDS):
+                current = await redis.get(peer_key)
+                if peer is not None and current != peer:
+                    return
+                if current:
+                    peer = current
+                    ready.set()
+                elif loop.time() >= deadline:
+                    return
+                if loop.time() >= refresh:
+                    if not await maintain(redis, lease_key(room, role), owner):
+                        return
+                    mapped = await redis.get(hooks.ROOM_PREFIX + room)
+                    if mapped != caller.encode():
+                        return
+                    refresh = loop.time() + 1
+            await asyncio.sleep(1 if peer else 0.05)
+
+    async def inbound():
+        joining = True
+        while True:
+            msg = await asyncio.wait_for(ws.receive_json(), 12)
+            if msg.get("event") == "stop":
+                return False
+            if msg.get("streamSid") != stream:
+                continue
+            if role == "phone" and msg.get("event") == "dtmf" and msg["dtmf"].get("digit") == "9":
+                return True
+            if msg.get("event") != "media":
+                continue
+            if joining and not ready.is_set():
+                # Allow one discovery tick for simultaneous joins. Waiting on
+                # every packet would build an audio backlog while ringing.
+                joining = False
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(ready.wait(), 0.1)
+            if peer is None:
+                continue
+            payload = msg["media"]["payload"]
+            if not isinstance(payload, str) or len(payload) > 16384:
+                return False
+            await asyncio.wait_for(redis.publish(channel(peer), b"A" + payload.encode("ascii")), IO_SECONDS)
+
+    async def outbound():
+        async for event in sub.listen():
+            # Re-subscription means the connection was lost. Fail closed.
+            if event["type"] != "message":
+                return
+            data = event["data"]
+            if not data.startswith(b"A"):
+                return
+            await asyncio.wait_for(
+                ws.send_json({"event": "media", "streamSid": stream, "media": {"payload": data[1:].decode("ascii")}}),
+                0.5,  # Disconnect a stalled receiver rather than play delayed speech.
+            )
+
+    reader = asyncio.create_task(inbound())
+    tasks = {reader, asyncio.create_task(outbound()), asyncio.create_task(monitor())}
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        if reader in done and reader.result():
+            return True
+        for task in done:
+            task.result()
+        return False
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def disconnect(ws):
+    with suppress(RuntimeError, OSError, WebSocketDisconnect, TimeoutError):
+        await asyncio.wait_for(ws.close(), 1)
+
+
 async def relay(ws: WebSocket):
     from .whisper_bridge import ROOM_RE, caller_for
 
@@ -115,7 +225,10 @@ async def relay(ws: WebSocket):
         return
     await ws.accept()
     machine = CallStateMachine.from_env()
-    pair = None
+    redis = machine.redis
+    owner = uuid.uuid4().hex.encode()
+    claimed = False
+    notify = None
     try:
         first = await asyncio.wait_for(ws.receive_json(), 10)
         if first.get("event") == "connected":
@@ -124,67 +237,60 @@ async def relay(ws: WebSocket):
         token = start["customParameters"]["ticket"]
         if first.get("event") != "start" or not ROOM_RE.fullmatch(token):
             return
-        raw = await machine.redis.getdel("guardian:stream:" + token)
-        if not raw:
-            return
-        room, role, sid = (raw.decode() if isinstance(raw, bytes) else raw).split(":")
-        if start["callSid"] != sid or not await caller_for(machine, room):
-            return
+        async with asyncio.timeout(IO_SECONDS):
+            raw = await redis.getdel("guardian:stream:" + token)
+            if not raw:
+                return
+            room, role, sid = raw.decode().split(":")
+            if role not in ("phone", "conference") or start["callSid"] != sid:
+                return
+            caller = await caller_for(machine, room)
+            if not caller:
+                return
         stream = start["streamSid"]
-        other = "phone" if role == "conference" else "conference"
-        group = _pairs.setdefault(room, Room())
-        if role in group.sockets or group.exiting:
-            return
-        pair = group.sockets
-        pair[role] = (ws, stream)
-        log.info("event=media_connected role=%s", role)
-        deadline = asyncio.get_running_loop().time() + 45
-        while True:
-            msg = await asyncio.wait_for(ws.receive_json(), 12)
-            if msg.get("event") == "stop":
-                break
-            if msg.get("streamSid") != stream:
-                continue
-            if role == "phone" and msg.get("event") == "dtmf" and msg["dtmf"].get("digit") == "9":
-                # Stop forwarding both ways. Keep the conference alive until
-                # its exit callback has been authorized, even on long calls.
-                group.exiting = True
-                # End Connect immediately so the next TwiML verb (Hangup) runs even
-                # while the caller redirect is waiting for the provider.
-                with suppress(RuntimeError, OSError, WebSocketDisconnect, TimeoutError):
-                    await asyncio.wait_for(ws.close(), 1)
-                caller = await caller_for(machine, room)
-                if caller:
-                    log.info("event=senior_keypad_received")
-                    if await hooks.contain_bridged(machine, caller, by="senior", media_room=room):
-                        # Ending the conference triggers the caller's Dial.action.
-                        if other in pair:
-                            with suppress(RuntimeError, OSError, WebSocketDisconnect, TimeoutError):
-                                await asyncio.wait_for(pair.pop(other)[0].close(), 1)
-                        await hooks.notify_senior_exit(machine, caller, "the senior pressed 9. Check on them directly.")
-                break
-            if group.exiting:
-                continue
-            if other not in pair:
-                if asyncio.get_running_loop().time() > deadline:
-                    break
-                continue
-            if msg.get("event") == "media":
-                peer, target = pair[other]
-                await asyncio.wait_for(
-                    peer.send_json(
-                        {"event": "media", "streamSid": target, "media": {"payload": msg["media"]["payload"]}}
-                    ),
-                    2,
-                )
-    except (WebSocketDisconnect, TimeoutError, RuntimeError, KeyError, ValueError, TypeError, OSError):
+        key = lease_key(room, role)
+        async with redis.pubsub() as sub:
+            async with asyncio.timeout(IO_SECONDS):
+                await sub.subscribe(channel(owner))
+                ack = await sub.get_message(timeout=None)
+                if not ack or ack["type"] != "subscribe":
+                    return
+                # Advertise the receiver only after its subscription is ready.
+                claimed = await redis.set(key, owner, nx=True, ex=LEASE_SECONDS)
+                if not claimed:
+                    return
+            log.info("event=media_connected role=%s", role)
+            if await forward(ws, stream, machine, room, role, caller, owner, sub):
+                await disconnect(ws)
+                async with asyncio.timeout(IO_SECONDS):
+                    if await redis.get(key) == owner and await caller_for(machine, room) == caller:
+                        log.info("event=senior_keypad_received")
+                        if await hooks.contain_bridged(machine, caller, by="senior", media_room=room):
+                            notify = caller
+    except (
+        WebSocketDisconnect,
+        TimeoutError,
+        RuntimeError,
+        KeyError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        OSError,
+        RedisError,
+    ):
         log.info("event=media_disconnected")
     finally:
-        if pair is not None and _pairs.get(room) is group:
-            del _pairs[room]
-            if other in pair:
-                with suppress(RuntimeError, OSError, WebSocketDisconnect):
-                    await pair[other][0].close()
-        with suppress(RuntimeError, OSError, WebSocketDisconnect):
-            await ws.close()
-        await machine.aclose()
+        if claimed:
+            with suppress(RedisError, TimeoutError):
+                async with asyncio.timeout(IO_SECONDS):
+                    if await maintain(redis, key, owner, release=True):
+                        other = "conference" if role == "phone" else "phone"
+                        peer = await redis.get(lease_key(room, other))
+                        if peer:
+                            await redis.publish(channel(peer), b"stop")
+        await disconnect(ws)
+        try:
+            if notify:
+                await hooks.notify_senior_exit(machine, notify, "the senior pressed 9. Check on them directly.")
+        finally:
+            await machine.aclose()

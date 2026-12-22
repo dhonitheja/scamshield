@@ -187,7 +187,7 @@ On the real screening number, the same pressure moves the call to **Review** (cl
 
 ## Tests
 
-The local regression suite passed **423 Python tests** and **16 dashboard tests**. The CI badge tracks the published code.
+The local regression suite passed **426 Python tests** and **16 dashboard tests**. The [offline media test](docs/DEPLOY.md#offline-media-test) also exercises two independent workers with Redis and synthetic audio. The CI badge tracks the published code.
 
 ```powershell
 .venv\Scripts\python -m pytest -q --cov    # backend: fakeredis + mocks, no network; coverage gate 80%
@@ -253,7 +253,7 @@ The project began on December 10, 2026.
 
 ## Next steps
 
-- Verify the caller hears the containment response after 9 and confirm senior disconnection before test cleanup. Keep the media bridge limited to supervised single-worker trials.
+- Verify the caller hears the containment response after 9 and confirm senior disconnection before test cleanup. Run the [offline cross-worker test](docs/DEPLOY.md#offline-media-test) before supervised trials.
 - Repeat the 64-event verification benchmark on Linux. The earlier run exceeded the 10 ms p95 target. A subsequent Windows run passed.
 - Review tenant isolation, retention, backup restoration and key custody before storing real incidents.
 

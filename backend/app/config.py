@@ -31,8 +31,8 @@ def validate_startup():
     if os.getenv("SENIOR_MEDIA_BRIDGE") == "1":
         if os.getenv("WHISPER_BRIDGE") != "1" or not re.fullmatch("AP[0-9A-Fa-f]{32}", os.getenv("COACH_APP_SID", "")):
             raise RuntimeError("SENIOR_MEDIA_BRIDGE requires WHISPER_BRIDGE and COACH_APP_SID")
-        if os.getenv("WEB_CONCURRENCY", "1") != "1":
-            raise RuntimeError("SENIOR_MEDIA_BRIDGE requires one worker")
+        if not re.fullmatch(r"[1-9][0-9]*", os.getenv("WEB_CONCURRENCY", "1")):
+            raise RuntimeError("WEB_CONCURRENCY must be a positive worker count")
     if mode != "production":
         return
     try:

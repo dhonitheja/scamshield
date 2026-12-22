@@ -12,7 +12,7 @@ Tick each box in order. Steps marked 💲 spend money or contact real phones, so
 ## Deploy (see docs/DEPLOY.md)
 - [ ] Run the production configuration check in the release image. Verify `/readyz` with private Redis and confirm unsigned Twilio webhooks receive HTTP 403.
 - [ ] Disable demo routes in production. Run the judge sandbox only in a separate development deployment.
-- [ ] If trialing the media relay, verify one replica, one ASGI worker, no audio recording, disabled proxy logging and consent from all participants.
+- [ ] Run the isolated two-worker test. Verify shared private Redis, disabled audio recording and proxy logging, and consent from all trial participants.
 - [ ] Persistent TLS host is live, `PUBLIC_BASE_URL` matches it exactly, and `/readyz` is OK over HTTPS.
 - [ ] 💲 Spend caps are set: Anthropic monthly spend limit, Twilio usage trigger, low balance with auto-recharge off.
 - [ ] Twilio number webhooks are set: voice `/twilio/voice`, status `/twilio/status`, messaging `/twilio/sms`. Recording is off.

@@ -19,7 +19,7 @@ def deployment(monkeypatch):
         "WHISPER_BRIDGE": "1",
         "SENIOR_MEDIA_BRIDGE": "1",
         "COACH_APP_SID": "AP" + "b" * 32,
-        "WEB_CONCURRENCY": "1",
+        "WEB_CONCURRENCY": "3",
     }.items():
         monkeypatch.setenv(name, value)
     validate_startup()
@@ -42,7 +42,7 @@ def deployment(monkeypatch):
         ("COACH_SPIKE", "1"),
         ("SANDBOX_ENABLED", "1"),
         ("COACH_APP_SID", "bad"),
-        ("WEB_CONCURRENCY", "2"),
+        ("WEB_CONCURRENCY", "0"),
         ("WHISPER_BRIDGE", "0"),
     ],
 )

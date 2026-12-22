@@ -1,0 +1,30 @@
+name: scamshield-media-test
+services:
+  media-redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--slowlog-log-slower-than", "-1"]
+    tmpfs: ["/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 2s
+      retries: 10
+  check:
+    build: .
+    depends_on:
+      media-redis: {condition: service_healthy}
+    healthcheck: {disable: true}
+    volumes:
+      - ./scripts/media_workers_test.py:/app/media_workers_test.py:ro
+    command: ["python", "-m", "media_workers_test"]
+    environment:
+      PUBLIC_BASE_URL: https://offline.invalid
+      REDIS_URL: redis://media-redis:6379/0
+      TWILIO_AUTH_TOKEN: local-media-fixture
+      WHISPER_BRIDGE: "1"
+      SENIOR_MEDIA_BRIDGE: "1"
+      COACH_APP_SID: APaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      WEB_CONCURRENCY: "2"
+networks:
+  default:
+    internal: true
