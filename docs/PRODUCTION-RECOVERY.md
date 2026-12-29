@@ -1,5 +1,7 @@
 # Release and recovery
 
+See the [temporary AWS staging report](STAGING-VALIDATION.md) for the tested failure modes, cleanup evidence and remaining release gates.
+
 Keep the public route disabled until every applicable gate has recorded evidence for the exact release. The local Compose deployment is single-host. A restart test does not demonstrate multi-zone availability.
 
 ## Before a pilot

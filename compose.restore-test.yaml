@@ -1,0 +1,26 @@
+x-db: &db
+  image: postgres:17-alpine
+  environment:
+    POSTGRES_PASSWORD: local-fixture-only
+  tmpfs: [/var/lib/postgresql/data]
+  healthcheck:
+    test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+    interval: 3s
+    retries: 30
+services:
+  original:
+    <<: *db
+  restored:
+    <<: *db
+  verifier:
+    build:
+      context: .
+      dockerfile: backend/vault/Dockerfile
+    volumes: ["./scripts/restore_fixture.py:/app/restore_fixture.py:ro"]
+    command: ["sleep","900"]
+    tmpfs: [/tmp]
+    read_only: true
+    cap_drop: [ALL]
+networks:
+  default:
+    internal: true
