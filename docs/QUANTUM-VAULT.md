@@ -1,5 +1,7 @@
 # Quantum Evidence Vault
 
+For separate worker and reader deployments, set `SCAMSHIELD_ENV=production` on both and provision `VAULT_REGISTRY_SHA256` through an independent trusted configuration channel. It must match the lowercase SHA-256 digest of the exact approved registry file bytes. Missing or changed registry bytes block signing and verified exports. Rotate registry files and pins together under change control, retaining trusted historical verification keys as appropriate. This check does not replace protected key custody, revocation, retention controls, consent or recovery testing. The production voice overlay still disables capture.
+
 The [FR-020](requirements/functional/FR-020-quantum-evidence-vault.md) prototype runs locally with synthetic calls. Leave both vault flags disabled in the main stack. The lab uses its own database, queue, credentials and dashboard. Its classifier and telephone provider are simulated. Its signatures, HTTP handlers, WebSocket, database writes and verification are real.
 
 ## Review an incident

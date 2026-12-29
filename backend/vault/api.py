@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 import psycopg
-from .crypto import parse, verify
+from .crypto import parse, trusted_registry, verify
 from .profile import DEMO
 from .store import connect
 
@@ -62,7 +62,7 @@ def read(incident, owner):
 @app.get("/vault-api/incidents/{incident}")
 def inspect(incident: str, tamper: bool = False, owner=Depends(authorize)):
     bundle = parse(read(incident, owner))
-    trust = parse(Path("/trust/registry.json").read_bytes())
+    trust = trusted_registry(Path("/trust/registry.json").read_bytes())
     if tamper:
         if incident != DEMO:
             raise HTTPException(403, "Synthetic fixture only")
@@ -76,7 +76,7 @@ def inspect(incident: str, tamper: bool = False, owner=Depends(authorize)):
 @app.get("/vault-api/incidents/{incident}/export")
 def export(incident: str, owner=Depends(authorize)):
     raw = read(incident, owner)
-    if not verify(parse(raw), parse(Path("/trust/registry.json").read_bytes()), incident, owner)["verified"]:
+    if not verify(parse(raw), trusted_registry(Path("/trust/registry.json").read_bytes()), incident, owner)["verified"]:
         raise HTTPException(409, "Unverified incident")
     log.info("event=vault_export")
     return Response(

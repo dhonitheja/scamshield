@@ -1,4 +1,5 @@
 import asyncio
+import os
 from backend.vault import capture
 from contextlib import asynccontextmanager
 
@@ -37,7 +38,11 @@ async def lifespan(app):
         await client.aclose()
 
 
-app = FastAPI(title="ScamShield", lifespan=lifespan)
+app = FastAPI(
+    title="ScamShield",
+    lifespan=lifespan,
+    openapi_url=None if os.getenv("SCAMSHIELD_ENV") == "production" else "/openapi.json",
+)
 app.include_router(twilio_webhooks.router)
 app.include_router(ws_relay.router)
 app.include_router(coach_spike.router)

@@ -114,3 +114,5 @@ blockquote { background: #f6faf7; border-radius: 0 8px 8px 0; padding: .7rem 1re
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
 @media (max-width: 720px) { .stats { grid-template-columns: 1fr 1fr 1fr; gap: .5rem; } .stat { padding: .7rem; } .stat b { font-size: 1.6rem; } .utterance { max-width: 94%; } }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
+.operations { display: flex; flex-wrap: wrap; gap: .6rem 1.5rem; align-items: center; padding: .9rem 0; font-size: .92rem; }
+.operations [role=alert] { color: #bd4736; }

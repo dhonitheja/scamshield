@@ -24,7 +24,7 @@ beforeEach(() => {
     requests.push({ url, auth: init.headers?.Authorization, body: init.body && JSON.parse(init.body) });
     if (url === "/api/events") return init.headers.Authorization === "Bearer good" ? sse() : new Response("", { status: 401 });
     const handler = routes[url.split("/").pop()];
-    return handler ? handler(JSON.parse(init.body)) : new Response("", { status: 404 });
+    return handler ? handler(init.body && JSON.parse(init.body)) : new Response("", { status: 404 });
   }));
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -41,6 +41,17 @@ async function liveCall(event = {}) {
   await act(async () => push(event));
   await screen.findByText("Call overview");
 }
+
+test("shows transfer capacity, budget and degraded protection for the signed-in caregiver", async () => {
+  routes.operations = () => Response.json({control:"restricted-ai", active:1, capacity:2, reserved:100, budget:100, reserve:50, coach_loss:true, ai_restricted:true});
+  await signIn();
+  await screen.findByText("Transfers restricted-ai");
+  await screen.findByText("1 of 2 slots reserved");
+  await screen.findByText("Transfer budget reached");
+  await screen.findByText("AI screening unavailable");
+  await screen.findByText(/Recent warning connection loss/);
+  expect(requests.find(item => item.url === "/api/operations").auth).toBe("Bearer good");
+});
 
 const json = (status, data) => new Response(data ? JSON.stringify(data) : null, { status });
 const button = name => screen.getByRole("button", { name });

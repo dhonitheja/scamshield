@@ -51,6 +51,40 @@ async function readStream(response, onEvent) {
   }
 }
 
+function Operations({ token }) {
+  const [data, setData] = useState(/** @type {{control:string, active:number, capacity:number, budget:number, reserved:number, reserve:number, ai_restricted:boolean, coach_loss:boolean} | null} */ (null));
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer;
+    async function poll() {
+      try {
+        const response = await fetch("/api/operations", {
+          headers: { Authorization: "Bearer " + token },
+          cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+        });
+        if (!response.ok) throw new Error();
+        const result = await response.json();
+        if (!controller.signal.aborted) setData(result);
+      } catch {
+        if (!controller.signal.aborted) setData(null);
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(poll, 15000);
+      }
+    }
+    poll();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [token]);
+  if (!data) return <p role="status">Protection status unavailable</p>;
+  return <section aria-label="Protection status" className="operations">
+    <strong>Transfers {data.control}</strong>
+    <span>{data.active} of {data.capacity} slots reserved</span>
+    {data.budget > 0 && <span>Estimated daily reserve {data.reserved} / {data.budget} cents</span>}
+    {data.budget > 0 && data.reserved + data.reserve > data.budget && <strong role="alert">Transfer budget reached</strong>}
+    {data.ai_restricted && <strong role="alert">AI screening unavailable</strong>}
+    {data.coach_loss && <strong role="alert">Recent warning connection loss. Check active calls.</strong>}
+  </section>;
+}
+
 export default function Dashboard() {
   const [token, setToken] = useState("");
   const [authenticated, setAuthenticated] = useState(false);
@@ -188,6 +222,7 @@ export default function Dashboard() {
     <header><Brand/><div><span className={"connection " + (connection === "Live" ? "online" : "")}>{connection}</span>
       <button onClick={() => signOut()}>Sign out</button></div></header>
     <main className="workspace">
+      <Operations token={token}/>
       <div className="title"><h1>Call monitor</h1><span>{active} active {active === 1 ? "call" : "calls"}</span></div>
       <div className="stats">
         <div className="stat"><b>{records.length}</b><span>Calls screened</span></div>

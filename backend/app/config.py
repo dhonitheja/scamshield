@@ -1,6 +1,9 @@
 import os
 import re
+from ipaddress import ip_address
 from urllib.parse import urlsplit
+
+from . import languages, transfer_guard
 
 
 def public_origin() -> str:
@@ -26,6 +29,49 @@ def relay_url() -> str:
 def validate_startup():
     """Reject unsafe deployment settings without echoing their values."""
     mode = os.getenv("SCAMSHIELD_ENV", "development")
+    transfer_guard.limit()
+    transfer_guard.controls()
+    if os.getenv("REQUIRE_MANAGED_STATE") == "1":
+        try:
+            state = urlsplit(os.getenv("REDIS_URL", ""))
+            if (
+                state.scheme != "rediss"
+                or not state.hostname
+                or not state.password
+                or state.query
+                or state.fragment
+                or state.port == 0
+            ):
+                raise ValueError
+        except ValueError:
+            raise RuntimeError("Configure a private authenticated TLS Redis endpoint") from None
+    if os.getenv("REQUIRE_DASHBOARD_MFA", "0") not in ("0", "1") or os.getenv("REQUIRE_TRANSFER_BUDGET", "0") not in (
+        "0",
+        "1",
+    ):
+        raise RuntimeError("Invalid production policy")
+    if os.getenv("REQUIRE_DASHBOARD_MFA") == "1":
+        secret = os.getenv("GATEWAY_SIGNING_SECRET", "")
+        if (
+            len(secret.strip()) < 32
+            or secret == os.getenv("DASHBOARD_TOKEN")
+            or not re.fullmatch("[a-zA-Z0-9_-]{3,64}", os.getenv("HOUSEHOLD_ID", ""))
+        ):
+            raise RuntimeError("Configure an independent gateway secret and household identifier")
+    if os.getenv("AI_GUARD", "0") not in ("0", "1"):
+        raise RuntimeError("AI_GUARD must be 0 or 1")
+    backup = os.getenv("ANTHROPIC_BACKUP_CLASSIFIER_MODEL", "").strip()
+    if backup and (
+        backup.lower().startswith("changeme")
+        or backup == (os.getenv("ANTHROPIC_CLASSIFIER_MODEL") or os.getenv("ANTHROPIC_MODEL"))
+    ):
+        raise RuntimeError("Configure a distinct backup classifier or leave it empty")
+    if os.getenv("TRANSFER_GUARD", "0") not in ("0", "1"):
+        raise RuntimeError("TRANSFER_GUARD must be 0 or 1")
+    languages.selected("VOICE_LANGUAGE")
+    languages.selected("SENIOR_LANGUAGE")
+    if os.getenv("VOICE_AUTO_DETECT", "0") not in ("0", "1"):
+        raise RuntimeError("VOICE_AUTO_DETECT must be 0 or 1")
     if mode not in ("development", "production"):
         raise RuntimeError("SCAMSHIELD_ENV must be development or production")
     if os.getenv("SENIOR_MEDIA_BRIDGE") == "1":
@@ -39,8 +85,20 @@ def validate_startup():
         host = urlsplit(public_origin()).hostname
     except (KeyError, ValueError):
         raise RuntimeError("Configure PUBLIC_BASE_URL") from None
-    if host in ("localhost", "127.0.0.1", "::1", "example.ngrok.app"):
+    if not host or not _public_host(host.rstrip(".")):
         raise RuntimeError("Configure a public PUBLIC_BASE_URL")
+    if "*" in os.getenv("FORWARDED_ALLOW_IPS", ""):
+        raise RuntimeError("Specify trusted proxy addresses in FORWARDED_ALLOW_IPS")
+    if os.getenv("WHISPER_BRIDGE") == "1":
+        app = os.getenv("COACH_APP_SID")
+        if app:
+            if not re.fullmatch("AP[0-9A-Fa-f]{32}", app):
+                raise RuntimeError("Configure COACH_APP_SID")
+        elif not (
+            re.fullmatch(r"sip:[A-Za-z0-9._-]+@[A-Za-z0-9.-]+", os.getenv("COACH_SIP_URI", ""))
+            and all(os.getenv(k, "").strip() for k in ("COACH_SIP_USERNAME", "COACH_SIP_PASSWORD"))
+        ):
+            raise RuntimeError("Configure an authenticated coach destination")
     if not re.fullmatch("AC[0-9A-Fa-f]{32}", os.getenv("TWILIO_ACCOUNT_SID", "")):
         raise RuntimeError("Configure TWILIO_ACCOUNT_SID")
     for name in ("TWILIO_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "DASHBOARD_TOKEN"):
@@ -63,3 +121,17 @@ def validate_startup():
         phones.add(number)
     if os.getenv("COACH_SPIKE") == "1" or os.getenv("SANDBOX_ENABLED") == "1":
         raise RuntimeError("Disable COACH_SPIKE and SANDBOX_ENABLED in production")
+
+
+def _public_host(host: str) -> bool:
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return (
+            "." in host
+            and host != "example.ngrok.app"
+            and not host.endswith((".localhost", ".local", ".internal"))
+            and host.split(".")[-1].isalpha()
+            and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part) for part in host.split("."))
+        )
+    return address.is_global and not address.is_multicast

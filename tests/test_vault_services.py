@@ -12,6 +12,18 @@ from backend.vault.profile import Job, DEMO
 from fastapi.testclient import TestClient
 
 
+def test_production_registry_pin(monkeypatch):
+    monkeypatch.setenv("SCAMSHIELD_ENV", "production")
+    monkeypatch.delenv("VAULT_REGISTRY_SHA256", raising=False)
+    raw = b'{"fixture":{}}'
+    with pytest.raises(RuntimeError):
+        crypto.trusted_registry(raw)
+    monkeypatch.setenv("VAULT_REGISTRY_SHA256", crypto.digest(raw))
+    assert crypto.trusted_registry(raw) == {"fixture": {}}
+    with pytest.raises(RuntimeError):
+        crypto.trusted_registry(b'{"replacement":{}}')
+
+
 @pytest.fixture
 def config(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)

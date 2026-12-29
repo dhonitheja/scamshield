@@ -1,0 +1,16 @@
+# Apply after compose.production.yaml on each host behind the same private ingress.
+services:
+  redis:
+    profiles: ["disabled-local-state"]
+  backend:
+    depends_on: !reset {}
+    networks: !override [default]
+    environment: !override
+      SCAMSHIELD_ENV: production
+      REQUIRE_DASHBOARD_MFA: "1"
+      REQUIRE_TRANSFER_BUDGET: "1"
+      FORWARDED_ALLOW_IPS: "${SCAMSHIELD_TRUSTED_PROXIES:-127.0.0.1}"
+      PORT: "8000"
+      EVIDENCE_VAULT_ENABLED: "0"
+      VAULT_CAPTURE_APPROVED: "0"
+      REQUIRE_MANAGED_STATE: "1"

@@ -58,6 +58,16 @@ def test_senior_text_is_off_by_default_and_failure_keeps_the_transfer(env, monke
     assert asyncio.run(machine.snapshot("CA2")).state == "APPROVED_TRANSFER"
 
 
+@pytest.mark.parametrize("code", ["te", "hi", "es"])
+@pytest.mark.parametrize(("risk", "band"), [(10, "clear"), (45, "review")])
+def test_localized_notice(env, monkeypatch, code, risk, band):
+    from backend.app.languages import COPY
+
+    monkeypatch.setenv("SENIOR_LANGUAGE", code)
+    asyncio.run(transferred(CallStateMachine(FakeRedis()), "CA1", risk))
+    env["senior"].assert_called_once_with(COPY[code][band])
+
+
 def test_bridge_mode_sends_no_senior_text(env, monkeypatch):
     monkeypatch.setenv("WHISPER_BRIDGE", "1")
     asyncio.run(transferred(CallStateMachine(FakeRedis()), "CA1", 10))

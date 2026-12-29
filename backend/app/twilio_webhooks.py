@@ -16,6 +16,7 @@ from redis.exceptions import RedisError
 from twilio.http.http_client import TwilioHttpClient
 from twilio.rest import Client
 
+from . import languages, transfer_guard
 from .config import public_origin, relay_url
 from .events import publish_call
 from .logging_setup import call_ref
@@ -45,6 +46,7 @@ async def voice(request: Request) -> Response:
     connect = ET.SubElement(twiml, "Connect")
     # dtmfDetection: without it Twilio sends no keypad digits, so the safe-word challenge could never be answered.
     relay = ET.SubElement(connect, "ConversationRelay", url=relay_url(), interruptible="speech", dtmfDetection="true")
+    languages.configure(relay)
     stir = str(fields.get("StirVerstat", ""))
     if fields.get("CallSid"):
         attestation = (
@@ -64,6 +66,7 @@ async def status(request: Request) -> Response:
         machine = CallStateMachine.from_env()
         try:
             closed = await machine.close_message(sid, external=True)
+            await transfer_guard.release(machine.redis, sid)
             if closed is not None:
                 log.info("event=call_closed call_ref=%s reason=status_callback", call_ref(sid))
                 await publish_call(machine, sid, closed)
@@ -265,6 +268,7 @@ def relay_twiml(*, containment_only=False) -> str:
     root = ET.Element("Response")
     connect = ET.SubElement(root, "Connect")
     relay = ET.SubElement(connect, "ConversationRelay", url=relay_url(), interruptible="speech", dtmfDetection="true")
+    languages.configure(relay)
     if containment_only:
         ET.SubElement(relay, "Parameter", name="handoff", value="containment")
     return ET.tostring(root, encoding="unicode")
@@ -280,7 +284,6 @@ async def transfer_call(machine, sid, token):
     if whisper_bridge_on():
         # The caller waits in an opaque room; /twilio/conference dials the senior once the caller joins (ADR-027).
         room = uuid.uuid4().hex
-        await machine.redis.set(ROOM_PREFIX + room, sid, ex=CALL_STATE_TTL_SECONDS)
         conference = ET.SubElement(
             conference_dial(root, room),
             "Conference",
@@ -293,12 +296,15 @@ async def transfer_call(machine, sid, token):
         )
         conference.text = room
     else:
-        ET.SubElement(root, "Dial").text = number
+        ET.SubElement(root, "Dial", {"timeLimit": "3600"} if transfer_guard.enforced() else {}).text = number
     try:
+        if room:
+            await machine.redis.set(ROOM_PREFIX + room, sid, ex=CALL_STATE_TTL_SECONDS)
+        await machine.check_dial(sid, reserve=True)
         # One attempt: a retry could dial twice. The credential stays consumed on failure (ADR-014).
         await twilio_call(update_call, sid, twiml=ET.tostring(root, encoding="unicode"))
         record(sid, "action", actor="caregiver", action="transfer", outcome="accepted")
-    except TwilioCallError:
+    except (TwilioCallError, transfer_guard.Paused, RedisError, KeyError):
         record(sid, "action", actor="caregiver", action="transfer", outcome="unconfirmed")
         if room:
             with suppress(RedisError):
@@ -331,7 +337,10 @@ async def notify_senior(snapshot):
     if os.getenv("SENIOR_TRANSFER_SMS") != "1":
         return
     try:
-        await twilio_call(send_senior_sms, SENIOR_NOTICE["review" if snapshot.current_risk >= 40 else "clear"])
+        band = "review" if snapshot.current_risk >= 40 else "clear"
+        await twilio_call(
+            send_senior_sms, languages.line(languages.selected("SENIOR_LANGUAGE"), band, SENIOR_NOTICE[band])
+        )
     except Exception as exc:  # best effort: the transfer already happened
         log.error("event=senior_notice_failed error_class=%s", type(exc).__name__)
 

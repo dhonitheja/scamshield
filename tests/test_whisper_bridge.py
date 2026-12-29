@@ -130,6 +130,38 @@ def test_failed_transfer_forgets_room(env):
     assert env["call"](env["machine"].redis.keys, hooks.ROOM_PREFIX + "*") == []
 
 
+def test_pause_before_caller_join_prevents_dial(env, monkeypatch):
+    from backend.app import transfer_guard
+
+    monkeypatch.setenv("TRANSFER_GUARD", "1")
+    redis = env["machine"].redis
+    env["call"](transfer_guard.operate, redis, "enable")
+    env["transfer"]()
+    room = room_of(env)
+    env["call"](transfer_guard.operate, redis, "pause")
+    assert join(env, room, "caller", CALLER).status_code == 204
+    env["create"].assert_not_called()
+    assert env["state"]() == CallState.SCREENING
+
+
+def test_fixed_warning_when_ai_fails(env, monkeypatch):
+    from unittest.mock import AsyncMock
+    from backend.app import ai_guard, languages
+
+    monkeypatch.setenv("AI_GUARD", "1")
+    monkeypatch.setenv("SENIOR_LANGUAGE", "te")
+    monkeypatch.setattr(bridge, "classify_turn", AsyncMock(side_effect=TimeoutError))
+    notice = AsyncMock()
+    monkeypatch.setattr(ai_guard, "notify", notice)
+    env["transfer"]()
+    with env["client"].websocket_connect("/ws/whisper", headers=sign(WS)) as ws:
+        setup(ws, room_of(env))
+        ws.send_json({"type": "prompt", "last": True, "voicePrompt": "untrusted caller"})
+        msg = ws.receive_json()
+        assert msg["token"] == languages.OUTAGE["te"] and msg["lang"] == "te-IN"
+    notice.assert_awaited_once()
+
+
 def test_caller_join_dials_senior_once(env):
     env["transfer"]()
     room = room_of(env)
@@ -262,6 +294,23 @@ def test_coach_socket_refuses_bad_signature_and_unknown_room(env):
         setup(ws, "0" * 32)
         with pytest.raises(WebSocketDisconnect):
             ws.receive_json()
+
+
+@pytest.mark.parametrize(
+    "code,locale,ending",
+    [("te", "te-IN", "తొమ్మిది నొక్కండి."), ("hi", "hi-IN", "नौ दबाइए।"), ("es", "es-ES", "Pulse nueve.")],
+)
+def test_senior_language_is_independent(env, monkeypatch, code, locale, ending):
+    monkeypatch.setenv("SENIOR_LANGUAGE", code)
+    monkeypatch.setenv("VOICE_AUTO_DETECT", "1")
+    env["transfer"]()
+    monkeypatch.setattr(bridge, "classify_turn", classified(Category.PAYMENT, "buy gift cards"))
+    with env["client"].websocket_connect("/ws/whisper", headers=sign(WS)) as ws:
+        setup(ws, room_of(env))
+        ws.send_json({"type": "prompt", "lang": "en", "voicePrompt": "buy gift cards", "last": True})
+        msg = ws.receive_json()
+        assert msg["lang"] == locale and msg["token"].endswith(ending)
+        assert "gift cards" not in msg["token"]
 
 
 @pytest.mark.parametrize("mode", ["off", "capture", "unavailable"])

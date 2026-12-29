@@ -1,4 +1,6 @@
 import hmac
+import time
+import jwt
 import logging
 import os
 import re
@@ -23,6 +25,13 @@ _TENS = r"twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety"
 _TEENS = r"ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen"
 _TOKEN = rf"(?:(?:double|triple)\s+(?:{_ONES}|\d)|{_TEENS}|{_TENS}|{_ONES}|\d+)"
 _SEP = r"[\s,./-]+"
+_LOCAL_DIGIT = (
+    r"cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|"
+    r"शून्य|जीरो|ज़ीरो|एक|दो|तीन|चार|पाँच|पांच|छह|छः|सात|आठ|नौ|"
+    r"సున్నా|జీరో|ఒకటి|రెండు|మూడు|నాలుగు|ఐదు|ఆరు|ఏడు|ఎనిమిది|తొమ్మిది"
+)
+_DIGIT_WORD = rf"(?:{_LOCAL_DIGIT}|{_ONES}|\d+)"
+_MULTILINGUAL_CODE = re.compile(rf"(?<!\w){_DIGIT_WORD}(?:{_SEP}{_DIGIT_WORD})+(?!\w)", re.I)
 _SPOKEN_RUN = re.compile(rf"\b{_TOKEN}(?:{_SEP}{_TOKEN})*\b", re.IGNORECASE)
 _THOUSANDS = re.compile(r"\d{1,3}(?:,\d{3})+")
 _CURRENCY_BEFORE = re.compile(r"[$€£]\s*$")
@@ -68,8 +77,18 @@ def _mask_spoken(match: re.Match[str]) -> str:
     return "[redacted]" if _digits_in(run) >= 4 else run
 
 
+def _mask_local(match: re.Match[str]) -> str:
+    run = match.group()
+    if re.search(rf"(?<!\w)(?:{_LOCAL_DIGIT})(?!\w)", run, re.I):
+        if sum(len(word) if word.isdigit() else 1 for word in re.split(_SEP, run)) >= 4:
+            return "[redacted]"
+    return run
+
+
 def redact(text: str) -> str:
     text = _ZERO_WIDTH.sub("", text)
+    if re.search(_LOCAL_DIGIT, text, re.I):
+        text = _MULTILINGUAL_CODE.sub(_mask_local, text)
     return _SPOKEN_RUN.sub(_mask_spoken, _SENSITIVE_NUMBER.sub("[redacted]", _EMAIL.sub("[redacted]", text)))
 
 
@@ -78,6 +97,30 @@ def require_dashboard(request: Request) -> None:
     scheme, _, value = request.headers.get("authorization", "").partition(" ")
     if not expected or scheme.lower() != "bearer" or not hmac.compare_digest(value.encode(), expected.encode()):
         raise HTTPException(401, "Caregiver authentication required", headers={"WWW-Authenticate": "Bearer"})
+    if os.getenv("REQUIRE_DASHBOARD_MFA") == "1":
+        try:
+            claims = jwt.decode(
+                request.headers.get("x-scamshield-identity", ""),
+                os.environ["GATEWAY_SIGNING_SECRET"],
+                algorithms=["HS256"],
+                audience=os.environ["HOUSEHOLD_ID"],
+                issuer="scamshield-gateway",
+                options={"require": ["exp", "iat", "sub", "amr", "role", "aud", "iss"], "strict_aud": True},
+            )
+            if (
+                not claims["sub"]
+                or not isinstance(claims["amr"], list)
+                or "mfa" not in claims["amr"]
+                or claims["role"] != "caregiver"
+                or type(claims["exp"]) is not int
+                or type(claims["iat"]) is not int
+                or not 0 < claims["exp"] - claims["iat"] <= 300
+                or claims["exp"] <= time.time()
+            ):
+                raise ValueError
+            request.state.identity_until = claims["exp"]
+        except (jwt.PyJWTError, KeyError, TypeError, ValueError, OverflowError):
+            raise HTTPException(401, "Verified caregiver session required") from None
 
 
 def _valid(url: str, fields: FormData | dict, signature: str) -> bool:

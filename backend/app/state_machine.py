@@ -15,6 +15,7 @@ from enum import StrEnum
 from redis.asyncio import Redis
 from redis.exceptions import RedisError, WatchError
 
+from . import transfer_guard
 from .classifier import Classification, risk_score, verify
 
 
@@ -30,6 +31,8 @@ class CallState(StrEnum):
 @dataclass
 class CallSnapshot:
     state: CallState = CallState.SCREENING
+    voice_language: str = ""
+    approval_generation: str = ""
     current_risk: int = 0
     peak_risk: int = 0
     turn_id: int = 0
@@ -227,13 +230,15 @@ class CallStateMachine:
 
         return await self._update(call_sid, attach_relay, create=not containment_only)
 
-    async def begin_turn(self, call_sid: str, *, relay_id: str | None = None) -> int:
+    async def begin_turn(self, call_sid: str, *, relay_id: str | None = None, voice_language: str = "") -> int:
         def advance(s, digest, pipe, key):
             if s.state == CallState.MESSAGE_CLOSED or (relay_id is not None and relay_id != s.relay_id):
                 raise ValueError("Relay is no longer active")
             if s.state == CallState.APPROVED_TRANSFER:
                 raise TransferInFlight("Transfer in flight")
             s.turn_id += 1
+            if voice_language:
+                s.voice_language = voice_language
             return s.turn_id
 
         return await self._update(call_sid, advance)
@@ -382,6 +387,7 @@ class CallStateMachine:
 
     async def issue_approval(self, call_sid: str) -> str:
         """Issue the bearer secret for delivery via the trusted caregiver channel."""
+        generation = await transfer_guard.generation(self.redis)
         token = secrets.token_urlsafe(32)
 
         def issue(s, digest, pipe, key):
@@ -394,6 +400,7 @@ class CallStateMachine:
                 raise ValueError("Call is ineligible for approval")
             pipe.set(key, hashlib.sha256(token.encode()).hexdigest(), ex=self.token_ttl)
             s.state = CallState.AWAITING_APPROVAL
+            s.approval_generation = generation
             return token
 
         return await self._update(call_sid, issue)
@@ -403,10 +410,12 @@ class CallStateMachine:
         if authenticated is not True or not isinstance(token, str) or not token:
             return False
         candidate = hashlib.sha256(token.encode()).hexdigest()
+        generation = await transfer_guard.generation(self.redis)
 
         def redeem(s, digest, pipe, key):
             if (
                 s.state != CallState.AWAITING_APPROVAL
+                or s.approval_generation != generation
                 or s.assessed_turn != s.turn_id
                 or s.peak_risk >= 70
                 or digest is None
@@ -420,6 +429,13 @@ class CallStateMachine:
             return True
 
         return await self._update(call_sid, redeem)
+
+    async def check_dial(self, call_sid: str, *, reserve=False):
+        if transfer_guard.enforced():
+            snapshot = await self.snapshot(call_sid)
+            if snapshot.state != CallState.APPROVED_TRANSFER:
+                raise transfer_guard.Paused("Transfer no longer active")
+            await transfer_guard.admit(self.redis, snapshot.approval_generation, reserve=reserve, sid=call_sid)
 
     async def cancel_transfer(self, call_sid: str) -> CallSnapshot:
         """Resume screening after the Twilio transfer update failed. The used credential stays consumed (ADR-014);

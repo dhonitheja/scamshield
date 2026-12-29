@@ -9,7 +9,7 @@ ScamShield needs a **persistent public HTTPS origin**. Twilio signs every webhoo
 - **Path, query and `X-Twilio-Signature` passed through unchanged.** The app ignores forwarded host headers on purpose, and it rebuilds the signed URL from `PUBLIC_BASE_URL`.
 - **The real client address must reach the rate limiter.**
   - Behind a proxy, every request appears to come from the proxy, so each limit would become one shared bucket. Anyone could use it up and lock out real Twilio webhooks.
-  - So set uvicorn's `FORWARDED_ALLOW_IPS` to the proxy's address. `compose.yaml` sets `*`, which is safe only because the port is published on host loopback. Never expose the backend port publicly with that setting.
+  - Set `SCAMSHIELD_TRUSTED_PROXIES` in the Compose shell to the verified proxy peer addresses as seen by Uvicorn. The production overlay defaults to loopback. Verify the Docker gateway address before trusting it. Wildcard trust is rejected in production.
   - The proxy must overwrite `X-Forwarded-For`, not pass a client's own value through. Caddy's `reverse_proxy` ignores incoming `X-Forwarded-*` values by default "to prevent spoofing" (https://caddyserver.com/docs/caddyfile/directives/reverse_proxy).
   - This affects only the limiter. Signatures still use `PUBLIC_BASE_URL`.
 - **One backend instance**, or several that share one Redis. All call state lives in Redis. The rate limiter is per process, so its limits multiply with the instance count.
@@ -22,11 +22,76 @@ Set `SCAMSHIELD_ENV=production` in the deployed environment. Development remains
 Run the following before routing calls. The configuration check uses the container environment and prints no credential values. It cannot check model access, carrier routing, consent, billing limits or the reachability of a public host.
 
 ```sh
-docker compose build backend
-docker compose run --rm --no-deps -e SCAMSHIELD_ENV=production backend python -c "from backend.app.config import validate_startup; validate_startup()"
+docker compose -f compose.yaml -f compose.production.yaml build
+docker compose -f compose.yaml -f compose.production.yaml run --rm --no-deps backend python -c "from backend.app.config import validate_startup; validate_startup()"
 ```
 
 For the baseline deployment leave `WHISPER_BRIDGE=0`, `SENIOR_MEDIA_BRIDGE=0`, `EVIDENCE_VAULT_ENABLED=0` and `VAULT_CAPTURE_APPROVED=0`. Keep the synthetic vault lab separate.
+
+Use Compose 2.24.4 or newer for the override tags. Create a private `.env.production` from the example before preflight and restrict it to the deployment account. The production overlay isolates Redis, disables evidence capture, drops capabilities, uses read-only filesystems and waits for readiness. It requires a configured coach destination when Whisper is enabled. Check DNS and TLS independently. Host syntax checks do not resolve DNS.
+
+Run `sh scripts/production_smoke.sh` from the repository root on Linux with Docker Compose and Python. It replaces credentials with fixtures, removes published ports, checks network isolation, verifies readiness and unauthenticated dashboard rejection, then removes its disposable stack. Never deploy the test overlay.
+
+### Multiple hosts
+
+For separately scheduled hosts behind a health-checking ingress, append `-f compose.managed-state.yaml` after `-f compose.production.yaml` on every host. This removes the bundled Redis dependency. Set `REDIS_URL` in the private production environment file to a dedicated authenticated `rediss://` endpoint with a trusted certificate, a stable primary endpoint and no URI query parameters. Do not publish the rendered configuration. Use a single writable primary with automatic failover and no sharding. Room and call keys are read together. Redis Cluster cross-slot operations are unsupported.
+
+Provision the managed service outside Compose. Verify TLS identity, network restrictions, Pub/Sub, no eviction, disabled command argument logs and transient data retention. Route new connections only to ready backends. Drain existing sockets before replacing an instance. The overlay provides configuration only. Test failover, stale replicas, operator pauses and multi-zone routing in staging before enabling traffic. See [release and recovery](PRODUCTION-RECOVERY.md).
+
+### Production identity and household boundary
+
+The production overlay requires MFA and an admission budget. Use one backend deployment, private Redis, Twilio routing configuration and independent secrets per household. Never share a Redis database across households. Set `HOUSEHOLD_ID` to a non-personal identifier and provision an independent random `GATEWAY_SIGNING_SECRET` of at least 32 bytes in the identity gateway and backend only. Keep the separate caregiver bearer token. Neither secret belongs in client-side code.
+
+Place a trusted sign-in gateway in front of the dashboard including every `/api/` path. Require MFA, caregiver membership and a current session. Strip incoming `X-ScamShield-Identity` and issue a fresh HS256 assertion in that header on each authenticated upstream request. The gateway must set `iss=scamshield-gateway`, a nonempty subject, a single audience equal to this household, `role=caregiver`, an `amr` array containing `mfa` only after successful MFA, and integer `iat` and `exp` at most 300 seconds apart. Synchronize clocks. The backend stops sending events after expiration. Configure the gateway to deny unauthenticated requests and never log tokens, cookies, transcripts or query strings. Keep the app ports private. The sample reverse proxy alone cannot issue assertions.
+
+### Capacity and cost protection
+
+Set `MAX_ACTIVE_TRANSFERS` per deployment. This limits reserved transfers, not inbound screening or concurrent AI requests. The default is five. A terminal caller status frees its slot. Missing callbacks and unconfirmed transfers retain a conservative 65-minute reservation. Confirm the one-hour maximum leg duration with the carrier. Dashboard status polls every 15 seconds and shows the shared limits, AI restriction and any detected coach loss in the previous 15 minutes. A recent loss alert may persist after a call ends.
+
+Set positive integer `TRANSFER_BUDGET_CENTS` and `TRANSFER_RESERVE_CENTS` in production using reviewed pricing and maximum duration. Each admitted attempt reserves the configured estimate until midnight UTC even if dispatch fails. Use the provider's billing controls and usage alerts independently. Screening, international fees, SMS and model usage are not metered by this counter. Redis data loss clears reservations and the manual permit. Reconcile actual spending, open calls and the remaining allowance before reopening. If uncertain, remain paused until reconciliation or the next accounting day.
+
+### Emergency transfer pause
+
+Production requires a shared Redis permit for new transfers. It starts paused with empty Redis. Development skips this guard unless `TRANSFER_GUARD=1`. Deploy all workers together before relying on the guard. Do not mix versions. Restrict shell access to authorized operators and retain operator audit logs. There is no public control endpoint.
+
+Run these commands on the production host. The first pauses new transfers. The second must report `paused`.
+
+```sh
+docker compose -f compose.yaml -f compose.production.yaml exec -T backend python -m backend.app.transfer_guard pause
+docker compose -f compose.yaml -f compose.production.yaml exec -T backend python -m backend.app.transfer_guard status
+```
+
+If status cannot be confirmed, stop new inbound routing at the provider and check active calls there. Pause blocks new approvals, transfer dispatch and pending outbound legs at their next check. It cannot recall a provider request already dispatched or terminate an active conversation. If a senior may be exposed, use containment or hangup and independently confirm both leg outcomes. Watch for `transfer_blocked` and `coach_skipped`. Existing warnings, hangup, alerts and keypad containment remain available while their dependencies are healthy.
+
+After resolving the incident, reconcile active calls, verify Redis health and run isolated checks. Only an authorized operator should run the status command with `enable` in place of `status` to reopen transfers. Verify status and obtain fresh approvals. Re-enabling never revives approvals issued before a pause. Record who changed the state, why and when. A backend restart retains the Redis decision. Loss of the permit requires deliberate reactivation.
+
+`TRANSFER_LIMIT_PER_MINUTE` defaults to five attempts per rolling minute across the shared Redis deployment. Failed dispatches consume budget. Pause and resume preserve the counter. This is neither a billing cap nor a concurrency limit. The guard covers caregiver transfers and their conference legs. It does not stop inbound calls, SMS, or the separate development sandbox.
+
+### AI outage response
+
+Production always protects both screening and coach classification. Set `AI_GUARD=1` for development testing with mocked providers. Each turn allows six seconds for the primary classifier and, if configured, three seconds for an approved alternative on the same Anthropic account. Leave `ANTHROPIC_BACKUP_CLASSIFIER_MODEL` empty until evaluated. Enabling it can incur additional costs and cannot bypass account-wide outages. Streaming conversational replies retain the existing fixed fallback.
+
+An exhausted assessment leaves the screening turn unapproved. The coach sends a fixed localized outage message once per active coach connection. A fixed caregiver SMS is attempted at most once per five minutes across this Redis deployment. Monitor `ai_notice_failed` independently because the phone provider or Redis may also be unavailable.
+
+Three exhausted assessments within the 60-second window starting at the first failure block new transfers across workers. The operator status shows `restricted-ai` if the manual permit is present. After 30 seconds, one new assessment may probe recovery. Only a verified response closes the circuit. A failed or cancelled probe leaves the block in place until another probe succeeds. An operator pause remains in force across recovery. Request new approvals after an outage.
+
+On `ai_circuit_open`, check active seniors first, pause transfers if necessary, inspect provider status, quota and model access, and check Redis. Monitor `ai_backup_used` for persistent primary failures. Confirm `ai_circuit_recovered` and operator status before reopening manually. Never clear the circuit keys to force recovery. This controls admission, not provider requests already in flight.
+
+### Voice languages
+
+Set the household's preferred language before starting the backend. For a Telugu-speaking senior with an English greeting and multilingual caller screening, use
+
+```dotenv
+SENIOR_LANGUAGE=te
+VOICE_LANGUAGE=en
+VOICE_AUTO_DETECT=1
+```
+
+Both language settings accept `te` (Telugu), `hi` (Hindi), `es` (Spanish) or `en` (English). Restart the backend after changing them. The senior setting selects fixed Guardian Whisper warnings and optional fallback transfer texts. It never follows the caller. One deployment currently serves one household. Live conversation audio between the two people passes through unchanged.
+
+With detection off, screening stays in the configured greeting language. With detection on, final speech turns can switch screening between supported languages. Missing or unsupported tags retain the last selection. After a handoff, the screening session restores that selection from call state. The English-only default preserves the existing provider configuration.
+
+Automatic mode uses Deepgram transcription and Google speech synthesis through Twilio. Review provider access, privacy terms and costs before enabling. Test each language with native speakers, including accents, mixed-language scams, digit masking, warning audibility and keypad exit. Spoken digit matching covers common individual digit words, not every numeric expression. Caller-name lookup still parses English introductions only. Dashboard and caregiver messages remain in English.
 
 ### Offline media test
 
@@ -61,16 +126,14 @@ On 9, check for `senior_keypad_received`, `containment_requested`, `containment_
 ## Simplest setup: one VM
 
 1. Get a small Linux VM and a DNS name pointing at it, such as `scamshield.example.com`.
-2. Install Docker, clone the repo, and create `.env` from `.env.example` with `PUBLIC_BASE_URL=https://scamshield.example.com`.
-3. Run `docker compose up -d --build`. Backend and dashboard bind to `127.0.0.1` only.
+2. Install Docker, clone the repo, configure `.env.production` and complete the production checks above.
+3. Run `docker compose -f compose.yaml -f compose.production.yaml up -d --build --wait`. Backend and dashboard bind to `127.0.0.1` only.
 4. Put a TLS reverse proxy in front. [Caddy](https://caddyserver.com/docs/automatic-https) gets and renews certificates by itself:
 
    ```text
    scamshield.example.com {
        reverse_proxy /twilio/* 127.0.0.1:8000
        reverse_proxy /ws/*     127.0.0.1:8000
-       reverse_proxy /sandbox/* 127.0.0.1:8000
-       reverse_proxy /demo     127.0.0.1:8000
        reverse_proxy /readyz   127.0.0.1:8000
        reverse_proxy *         127.0.0.1:3000
    }

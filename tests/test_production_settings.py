@@ -32,6 +32,10 @@ def deployment(monkeypatch):
         ("SCAMSHIELD_ENV", "prod"),
         ("PUBLIC_BASE_URL", "http://invalid.example"),
         ("PUBLIC_BASE_URL", "https://example.ngrok.app"),
+        ("PUBLIC_BASE_URL", "https://10.1.2.3"),
+        ("PUBLIC_BASE_URL", "https://[::1]"),
+        ("PUBLIC_BASE_URL", "https://voice.localhost."),
+        ("FORWARDED_ALLOW_IPS", "*"),
         ("TWILIO_ACCOUNT_SID", "ACxxx"),
         ("TWILIO_AUTH_TOKEN", "changeme"),
         ("ANTHROPIC_MODEL", "changeme-model-id"),
@@ -51,3 +55,25 @@ def test_reject_unsafe_configuration(deployment, name, value):
     with pytest.raises(RuntimeError) as error:
         validate_startup()
     assert value not in str(error.value).split()
+
+
+def test_managed_state_requires_authenticated_tls(deployment):
+    deployment.setenv("REQUIRE_MANAGED_STATE", "1")
+    for url in ("redis://redis:6379", "rediss://redis", "rediss://user:fixture@redis/0?ssl_cert_reqs=none"):
+        deployment.setenv("REDIS_URL", url)
+        with pytest.raises(RuntimeError, match="authenticated TLS"):
+            validate_startup()
+    deployment.setenv("REDIS_URL", "rediss://user:fixture@redis/0")
+    validate_startup()
+
+
+def test_authenticated_coach_required(deployment):
+    deployment.setenv("SENIOR_MEDIA_BRIDGE", "0")
+    deployment.delenv("COACH_APP_SID")
+    deployment.setenv("COACH_SIP_URI", "sip:coach@voice.example.org")
+    deployment.setenv("COACH_SIP_USERNAME", "fixture")
+    deployment.delenv("COACH_SIP_PASSWORD", raising=False)
+    with pytest.raises(RuntimeError, match="authenticated coach"):
+        validate_startup()
+    deployment.setenv("COACH_SIP_PASSWORD", "fixture")
+    validate_startup()

@@ -51,6 +51,32 @@ def prompt(ws, text, last=True):
     ws.send_json({"type": "prompt", "voicePrompt": text, "last": last})
 
 
+def test_language_switch(client, monkeypatch):
+    from backend.app import languages
+
+    monkeypatch.setenv("VOICE_LANGUAGE", "te")
+    monkeypatch.setenv("VOICE_AUTO_DETECT", "1")
+
+    async def stream(history, *, system):
+        yield next(tag for tag in languages.LOCALES.values() if tag in system)
+
+    monkeypatch.setattr(ws_relay, "stream_reply", stream)
+    with connect(client) as ws:
+        ws.send_json({"type": "setup", "callSid": "CA123", "sessionId": "VX123"})
+        assert ws.receive_json()["token"] == languages.COPY["te"]["greeting"]
+        for lang, expected in [
+            ("hi", "hi-IN"),
+            ("es-MX", "es-ES"),
+            ("bad input", "es-ES"),
+            ("te", "te-IN"),
+            ("en", "en-US"),
+        ]:
+            ws.send_json({"type": "prompt", "lang": lang, "voicePrompt": "test", "last": True})
+            msg = ws.receive_json()
+            assert msg["token"] == msg["lang"] == expected
+            assert ws.receive_json()["last"]
+
+
 @pytest.mark.parametrize("path", ["/twilio/voice", "/twilio/status"])
 def test_signed_form(client, path):
     fields = {"CallSid": "CA123", "CallStatus": "in-progress"}

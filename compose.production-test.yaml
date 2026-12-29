@@ -1,0 +1,29 @@
+services:
+  backend:
+    env_file: !reset []
+    ports: !reset []
+    environment:
+      PUBLIC_BASE_URL: https://voice.example.org
+      HOUSEHOLD_ID: offline
+      GATEWAY_SIGNING_SECRET: offline-test-only-fake-gateway-secret
+      TRANSFER_BUDGET_CENTS: "100"
+      TRANSFER_RESERVE_CENTS: "50"
+      TWILIO_ACCOUNT_SID: ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      TWILIO_AUTH_TOKEN: fixture
+      ANTHROPIC_API_KEY: fixture
+      ANTHROPIC_MODEL: fixture
+      DASHBOARD_TOKEN: offline-test-only-never-use-this-token
+      TWILIO_PHONE_NUMBER: "+441632960001"
+      CAREGIVER_PHONE_NUMBER: "+441632960002"
+      SENIOR_PHONE_NUMBER: "+441632960003"
+      WHISPER_BRIDGE: "1"
+      SENIOR_MEDIA_BRIDGE: "1"
+      COACH_APP_SID: APbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    healthcheck:
+      interval: 4s
+      retries: 10
+  dashboard:
+    ports: !reset []
+networks:
+  default:
+    internal: true

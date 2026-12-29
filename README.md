@@ -187,7 +187,9 @@ On the real screening number, the same pressure moves the call to **Review** (cl
 
 ## Tests
 
-The local regression suite passed **429 Python tests** and **16 dashboard tests**. The [offline media tests](docs/DEPLOY.md#offline-media-test) exercise worker failures, concurrent audio, late warnings and caller containment with disposable Redis. The [load test results](docs/DEPLOY.md#interpreting-the-load-test) include timing and simulator limitations for 60 simultaneous calls. The CI badge tracks the published code.
+The local regression suite passed **467 Python tests** and **17 dashboard tests**. The [offline media tests](docs/DEPLOY.md#offline-media-test) exercise worker failures, concurrent audio, late warnings and caller containment with disposable Redis. The [load test results](docs/DEPLOY.md#interpreting-the-load-test) include timing and simulator limitations for 60 simultaneous calls. The CI badge tracks the published code.
+
+The [production deployment guide](docs/DEPLOY.md) covers the transfer pause, AI outage response, caregiver gateway, estimated transfer budget and multilingual settings. Follow the [release and recovery runbook](docs/PRODUCTION-RECOVERY.md) before a pilot. A successful local drill does not certify live carrier behavior or regional failover.
 
 ```powershell
 .venv\Scripts\python -m pytest -q --cov    # backend: fakeredis + mocks, no network; coverage gate 80%

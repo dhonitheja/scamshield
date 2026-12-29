@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import time
+import unicodedata
 from uuid import uuid4
 from collections.abc import AsyncIterator
 from contextlib import aclosing, suppress
@@ -14,7 +15,8 @@ from dataclasses import dataclass, field
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from redis.exceptions import RedisError
 
-from .classifier import anthropic_client, classify_turn, verify
+from . import ai_guard, languages
+from .classifier import anthropic_client, classify_turn
 from .events import publish_call
 from .logging_setup import call_ref
 from .personas import GREETING, ROSE_PROMPT, SCREENER_PROMPT
@@ -98,8 +100,14 @@ def new_phrase() -> str:
 
 def liveness_passed(phrase: str, answer: str, elapsed: float) -> bool:
     """Phrase words must appear in order in the answer, in time. Extra words ("sure, apple...") are fine."""
-    spoken = iter(re.findall(r"[a-z]+", answer.lower()))
-    return elapsed <= LIVENESS_SECONDS and all(word in spoken for word in phrase.split())
+
+    def words(text):
+        normalized = unicodedata.normalize("NFC", text.casefold())
+        return "".join(c if unicodedata.category(c)[0] in "LM" else " " for c in normalized).split()
+
+    spoken = iter(words(answer))
+    expected = words(phrase)
+    return bool(expected) and elapsed <= LIVENESS_SECONDS and all(word in spoken for word in expected)
 
 
 async def stream_reply(history: History, *, system=SCREENER_PROMPT) -> AsyncIterator[str]:
@@ -118,6 +126,11 @@ async def stream_reply(history: History, *, system=SCREENER_PROMPT) -> AsyncIter
 
 @dataclass
 class Conversation:
+    language: str = field(default_factory=lambda: languages.selected("VOICE_LANGUAGE"))
+
+    def line(self, key, english):
+        return languages.line(self.language, key, english)
+
     history: History = field(default_factory=list)
     playback: dict[str, str] | None = None
     safeword_asked: bool = False
@@ -149,12 +162,17 @@ class Conversation:
     async def speak(self, ws: WebSocket, token: str, last: bool) -> None:
         assert self.playback is not None
         self.playback["content"] += token
-        await ws.send_json({"type": "text", "token": token, "last": last})
+        await ws.send_json({"type": "text", "token": token, "last": last, **languages.voice(self.language)})
 
     async def answer(self, ws: WebSocket, context: History, *, rose=False) -> None:
         try:
             async with asyncio.timeout(RESPONSE_SECONDS):
-                stream = stream_reply(context, system=ROSE_PROMPT) if rose else stream_reply(context)
+                system = ROSE_PROMPT if rose else SCREENER_PROMPT
+                if self.language != "en" or languages.auto():
+                    system += f" Speak only in {languages.LOCALES[self.language]}, using native script. Keep all safety rules."
+                stream = (
+                    stream_reply(context, system=system) if rose or system != SCREENER_PROMPT else stream_reply(context)
+                )
                 async with aclosing(stream) as tokens:  # type: ignore[type-var]  # stream_reply is an async generator
                     async for token in tokens:
                         await self.speak(ws, token, last=False)
@@ -162,27 +180,29 @@ class Conversation:
             raise
         except Exception:
             # Close the current talk cycle even when the provider stalls mid-sentence.
-            await self.speak(ws, " " + FALLBACK, last=True)
+            await self.speak(ws, " " + self.line("fallback", FALLBACK), last=True)
             return
-        await self.speak(ws, "" if self.playback["content"] else FALLBACK, last=True)  # type: ignore[index]  # begin_speech() set playback; interrupt() clears it only after cancelling this task
+        await self.speak(ws, "" if self.playback["content"] else self.line("fallback", FALLBACK), last=True)  # type: ignore[index]
 
     async def screened_answer(self, ws, context, assessment):
         # Barge-in interrupts playback without cancelling verification of the caller turn.
         snapshot = await asyncio.shield(assessment)
         if snapshot is None:
-            await self.speak(ws, FALLBACK, last=True)
+            await self.speak(ws, self.line("fallback", FALLBACK), last=True)
         elif snapshot.rose_active:
             await self.answer(ws, context, rose=True)
         elif snapshot.state == CallState.CONTAINMENT:
-            await self.speak(ws, CONTAIN, last=True)
+            await self.speak(ws, self.line("contain", CONTAIN), last=True)
         elif snapshot.kin_deadline and snapshot.kin_challenge is None and not self.safeword_asked:
             self.safeword_asked = True  # fixed line: the digits are never spoken to or seen by the model
-            await self.speak(ws, SAFEWORD, last=True)
+            await self.speak(ws, self.line("safe", SAFEWORD), last=True)
         elif in_review(snapshot) and self.live_phrase is None and LIVENESS:
-            self.live_phrase, self.live_asked_at = new_phrase(), time.monotonic()
-            await self.speak(ws, f"Before I go on, please repeat these words: {self.live_phrase}.", last=True)
+            self.live_phrase = new_phrase() if self.language == "en" else languages.challenge(self.language)
+            self.live_asked_at = time.monotonic()
+            prefix = self.line("repeat", "Before I go on, please repeat these words")
+            await self.speak(ws, f"{prefix}: {self.live_phrase}.", last=True)
         elif in_review(snapshot):
-            await self.speak(ws, CLARIFY, last=True)
+            await self.speak(ws, self.line("clarify", CLARIFY), last=True)
         else:
             await self.answer(ws, context)
 
@@ -258,8 +278,7 @@ async def safeword_attempt(machine, sid, digits, alerts):
 async def assess(machine, sid, turn_id, turns, alerts):
     try:
         async with asyncio.timeout(RESPONSE_SECONDS):
-            result = await classify_turn(turn_id, turns)
-            verified = verify(result, turn_id, turns)
+            verified = await ai_guard.classify(machine.redis, classify_turn, turn_id, turns)
             snapshot = await machine.apply_classification(sid, verified, turns)
             if snapshot is not None:
                 await publish_call(machine, sid, snapshot, evidence=verified.signals)
@@ -269,6 +288,8 @@ async def assess(machine, sid, turn_id, turns, alerts):
             return snapshot
     except Exception as exc:
         log.warning("event=assessment_failed call_ref=%s error_class=%s", call_ref(sid), type(exc).__name__)
+        if ai_guard.enabled():
+            track(alerts, ai_guard.notify(machine.redis))
         # Leave the turn unassessed, so even a previously issued token cannot be used.
         return None
 
@@ -341,7 +362,8 @@ async def relay(ws: WebSocket) -> None:
             track(alerts, telephony_signals(machine, sid, stir if isinstance(stir, str) else "", caller, alerts))
         dtmf = ""
         session.begin_speech()
-        opening = CONTAIN if contained else GREETING
+        session.language = languages.detected(snapshot.voice_language, session.language)
+        opening = session.line("contain", CONTAIN) if contained else session.line("greeting", GREETING)
         await session.speak(ws, opening, last=True)
         if handoff:
             log.info("event=containment_opening_sent call_ref=%s", call_ref(sid))
@@ -456,7 +478,10 @@ async def relay(ws: WebSocket) -> None:
                             await cancel(reply)
                             reply = None
                             try:
-                                turn_id = await machine.begin_turn(sid, relay_id=relay_id)
+                                session.language = languages.detected(msg.get("lang"), session.language)
+                                turn_id = await machine.begin_turn(
+                                    sid, relay_id=relay_id, voice_language=session.language
+                                )
                             except TransferInFlight:
                                 # Twilio swaps this session for the <Dial>; closing first would drop the call.
                                 # Bounded, so a transfer that never completes still ends the session. The reason
@@ -507,7 +532,7 @@ async def relay(ws: WebSocket) -> None:
                     await ws.close()
                     return
                 session.begin_speech()
-                await session.speak(ws, REPROMPT, last=True)
+                await session.speak(ws, session.line("reprompt", REPROMPT), last=True)
                 reprompted = True
                 deadline = loop.time() + SILENCE_SECONDS
     except WebSocketDisconnect:

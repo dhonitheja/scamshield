@@ -1,6 +1,8 @@
 """Authenticated caregiver controls and a replayable stream of redacted call events."""
 
 import hashlib
+import time
+from fastapi import Request
 import re
 import secrets
 from contextlib import contextmanager
@@ -10,7 +12,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StrictBool
 
-from . import twilio_webhooks
+from . import transfer_guard, twilio_webhooks
+from redis.exceptions import RedisError
 from .events import STREAM, publish_call  # re-exported: tests and older callers use dashboard_api.*
 from .security import require_dashboard
 from .state_machine import CallState, CallStateMachine, StateContention
@@ -26,9 +29,11 @@ async def get_machine():
         await machine.aclose()
 
 
-async def stream_events(redis, cursor):
-    while True:
+async def stream_events(redis, cursor, expires=None):
+    while expires is None or time.time() < expires:
         batches = await redis.xread({STREAM: cursor}, count=64, block=15000)
+        if expires is not None and time.time() >= expires:
+            return
         if not batches:
             yield ": heartbeat\n\n"
         for _, events in batches:
@@ -40,12 +45,21 @@ async def stream_events(redis, cursor):
                 yield f"id: {cursor}\nevent: call\ndata: {data}\n\n"
 
 
+@router.get("/operations")
+async def operations(response: Response, machine=Depends(get_machine)):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await transfer_guard.overview(machine.redis)
+    except (RedisError, ValueError, RuntimeError):
+        raise HTTPException(503, "Status unavailable") from None
+
+
 @router.get("/events")
-async def events(last_event_id: str = Header("0-0"), machine=Depends(get_machine)):
+async def events(request: Request, last_event_id: str = Header("0-0"), machine=Depends(get_machine)):
     if not re.fullmatch(r"[0-9]{1,19}-[0-9]{1,19}", last_event_id):
         raise HTTPException(400, "Invalid event cursor")
     return StreamingResponse(
-        stream_events(machine.redis, last_event_id),
+        stream_events(machine.redis, last_event_id, getattr(request.state, "identity_until", None)),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )

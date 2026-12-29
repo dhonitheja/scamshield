@@ -3,6 +3,7 @@
 import argparse
 import base64
 import hashlib
+import os
 import json
 from pathlib import Path
 
@@ -38,6 +39,15 @@ def decode(value):
 
 def digest(value):
     return hashlib.sha256(value).hexdigest()
+
+
+def trusted_registry(raw):
+    """Pin exact registry bytes independently of the registry mount."""
+    pin = os.getenv("VAULT_REGISTRY_SHA256", "")
+    if pin or os.getenv("SCAMSHIELD_ENV") == "production":
+        if digest(raw) != pin:
+            raise RuntimeError("Untrusted vault registry")
+    return parse(raw)
 
 
 def unique(pairs):

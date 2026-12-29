@@ -10,7 +10,7 @@ import redis
 import rfc8785
 
 from .capture import QUEUE, JOB_PREFIX
-from .crypto import load_keys, parse, seal, verify
+from .crypto import load_keys, parse, seal, verify, trusted_registry
 from .profile import Job
 from .store import connect
 
@@ -73,7 +73,7 @@ def run():
                 log.warning("event=vault_job_expired")
                 client.eval(ACK, 1, QUEUE, entry)
                 continue
-            trust = parse(Path("/trust/registry.json").read_bytes())
+            trust = trusted_registry(Path("/trust/registry.json").read_bytes())
             try:
                 process(raw, keys, trust, os.environ["VAULT_OWNER"], hours)
             except (ValueError, RecursionError):

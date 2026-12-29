@@ -33,7 +33,8 @@ async def dial(machine, room, conference, source, number, *, limit, timeout, on_
     from .whisper_bridge import caller_for, coach_destination
 
     dest = coach_destination(room)
-    if not enabled() or not dest or not dest["to"].startswith("app:") or not await caller_for(machine, room):
+    caller = await caller_for(machine, room)
+    if not enabled() or not dest or not dest["to"].startswith("app:") or not caller:
         raise RuntimeError("approved app conference required")
     client = hooks.client()
     ids = []
@@ -41,6 +42,7 @@ async def dial(machine, room, conference, source, number, *, limit, timeout, on_
         for role in ("phone", "conference"):
             ticket = uuid.uuid4().hex
             await machine.redis.set("guardian:link:" + ticket, f"{room}:{role}", ex=timeout + 30)
+            await machine.check_dial(caller)
             if role == "phone":
                 phone = await hooks.twilio_call(
                     client.calls.create,

@@ -22,9 +22,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSoc
 from redis.exceptions import RedisError
 
 from . import twilio_webhooks as hooks
-from . import senior_media
+from . import ai_guard, languages, senior_media, transfer_guard
 from backend.vault.capture import record
-from .classifier import classify_turn, verify
+from .classifier import classify_turn
 from .config import public_origin
 from .events import publish_call
 from .logging_setup import call_ref
@@ -101,6 +101,10 @@ async def resume_screening(machine, room):
 
 async def add_senior(machine, room, conference_sid):
     try:
+        caller = await caller_for(machine, room)
+        if not caller:
+            return
+        await machine.check_dial(caller)
         if senior_media.enabled():
             await senior_media.dial(
                 machine,
@@ -118,13 +122,14 @@ async def add_senior(machine, room, conference_sid):
             from_=hooks.phone("TWILIO_PHONE_NUMBER"),
             to=hooks.phone("SENIOR_PHONE_NUMBER"),
             label="senior",
+            **({"time_limit": 3600} if transfer_guard.enforced() else {}),
             end_conference_on_exit=True,
             beep="false",
             timeout=SENIOR_RING_SECONDS,
             status_callback=f"{public_origin()}/twilio/senior-leg?room={room}",
             status_callback_event=["completed"],
         )
-    except (hooks.TwilioCallError, RuntimeError):
+    except (hooks.TwilioCallError, RuntimeError, transfer_guard.Paused):
         await resume_screening(machine, room)
 
 
@@ -144,6 +149,23 @@ def coach_destination(room):
     return None
 
 
+async def coach_loss(machine, room, reason):
+    if not transfer_guard.enforced():
+        return
+    try:
+        async with asyncio.timeout(5):
+            if not await caller_for(machine, room) or not await once(machine, room, "loss"):
+                return
+            log.error("event=coach_unavailable reason=%s", reason)
+            await machine.redis.set(transfer_guard.COACH_LOSS, "1", ex=900)
+            await hooks.twilio_call(
+                hooks.send_sms,
+                "ScamShield: live warnings may be disconnected. Check the active call and use Contain or Hang up if unsure.",
+            )
+    except Exception as exc:
+        log.error("event=coach_notice_failed error_class=%s", type(exc).__name__)
+
+
 async def add_coach(room, conference_sid, senior_sid):
     destination = coach_destination(room)
     if not destination or not SID_RE.fullmatch(senior_sid):
@@ -161,6 +183,7 @@ async def add_coach(room, conference_sid, senior_sid):
             beep="false",
             time_limit=COACH_SECONDS,
         )
+        return True
     except (hooks.TwilioCallError, RuntimeError):
         log.warning("event=coach_failed")  # the bridged call goes on without the coach
 
@@ -186,7 +209,14 @@ async def conference(request: Request) -> Response:
                 await add_senior(machine, room, conference_sid)
         elif event == "participant-join" and label == "senior":
             if await once(machine, room, "coach"):
-                await add_coach(room, conference_sid, participant)
+                try:
+                    await machine.check_dial(caller)
+                except transfer_guard.Paused:
+                    log.warning("event=coach_skipped reason=transfer_paused")
+                    await coach_loss(machine, room, "paused")
+                else:
+                    if not await add_coach(room, conference_sid, participant):
+                        await coach_loss(machine, room, "join_failed")
     finally:
         await machine.aclose()
     return Response(status_code=204)
@@ -256,18 +286,21 @@ async def whisper_voice(request: Request) -> Response:
         relay = ET.SubElement(
             connect, "ConversationRelay", url=whisper_url(), interruptible="none", dtmfDetection="true"
         )
+        languages.configure(relay, coach=True)
         ET.SubElement(relay, "Parameter", name="room", value=room)
     else:
         ET.SubElement(twiml, "Hangup")
     return Response(ET.tostring(twiml, encoding="utf-8"), media_type="application/xml")
 
 
-async def categories_for(turn_id, turns):
-    """Verified categories only; a failed classifier call means no whisper, never a guess."""
+async def categories_for(redis, turn_id, turns):
+    """Keep unavailable assessment separate from a verified empty result."""
     try:
-        result = verify(await classify_turn(turn_id, turns), turn_id, turns)
+        result = await ai_guard.classify(redis, classify_turn, turn_id, turns)
     except Exception as exc:
         log.warning("event=assessment_failed channel=whisper error_class=%s", type(exc).__name__)
+        if ai_guard.enabled():
+            return None
         return set()
     return {signal.category for signal in result.signals}
 
@@ -282,6 +315,8 @@ async def coach(ws: WebSocket) -> None:
     machine = CallStateMachine.from_env()
     pending: set[asyncio.Task] = set()
     last_played: dict = {}
+    outage_notified = False
+    attached_room = None
     started = time.monotonic()
     turn = 0
 
@@ -295,8 +330,28 @@ async def coach(ws: WebSocket) -> None:
             return False
 
     async def assess(turn_id, text):
+        nonlocal outage_notified
         received = time.monotonic()
-        found = await categories_for(turn_id, {turn_id: text})
+        found = await categories_for(machine.redis, turn_id, {turn_id: text})
+        if found is None:
+            if not await still_active() or outage_notified:
+                return
+            outage_notified = True
+            code = languages.selected("SENIOR_LANGUAGE")
+            try:
+                await ws.send_json(
+                    {
+                        "type": "text",
+                        "token": languages.OUTAGE[code],
+                        "last": True,
+                        "interruptible": False,
+                        **languages.voice(code),
+                    }
+                )
+                log.warning("event=coach_degraded")
+            finally:
+                await ai_guard.notify(machine.redis)
+            return
         # The senior can exit while the classifier is running.
         if not found or not await still_active():
             return
@@ -306,7 +361,18 @@ async def coach(ws: WebSocket) -> None:
             category, _ = choice
             last_played[category] = time.monotonic()
             lines = APP_TEMPLATES if os.getenv("COACH_APP_SID") else TEMPLATES
-            await ws.send_json({"type": "text", "token": lines[category], "last": True, "interruptible": False})
+            token = languages.warning(
+                category, lines[category], can_exit=senior_media.enabled() or not os.getenv("COACH_APP_SID")
+            )
+            await ws.send_json(
+                {
+                    "type": "text",
+                    "token": token,
+                    "last": True,
+                    "interruptible": False,
+                    **languages.voice(languages.selected("SENIOR_LANGUAGE")),
+                }
+            )
             log.info("event=whisper_sent category=%s elapsed_seconds=%.3f", category.value, time.monotonic() - received)
             record(caller, "action", actor="guardian", action="whisper", outcome="sent", template=category.value)
 
@@ -319,6 +385,7 @@ async def coach(ws: WebSocket) -> None:
             await ws.close(code=1008)
             return
         log.info("event=coach_attached call_ref=%s", call_ref(caller))
+        attached_room = room
         while (left := COACH_SECONDS - (time.monotonic() - started)) > 0:
             try:
                 msg = await asyncio.wait_for(ws.receive_json(), left)
@@ -344,5 +411,7 @@ async def coach(ws: WebSocket) -> None:
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
+        if attached_room:
+            await coach_loss(machine, attached_room, "disconnect")
         await machine.aclose()
         log.info("event=coach_closed turns=%d", turn)

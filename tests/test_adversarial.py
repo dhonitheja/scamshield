@@ -282,7 +282,7 @@ def test_classifier_and_verify_receive_only_redacted_turns(system, monkeypatch):
         yield "Thank you."
 
     monkeypatch.setattr(ws_relay, "classify_turn", classify)
-    monkeypatch.setattr(ws_relay, "verify", spy)
+    monkeypatch.setattr(ws_relay.ai_guard, "verify", spy)
     monkeypatch.setattr(ws_relay, "stream_reply", reply)
     with connect(system.client) as ws:
         setup(ws, SID)
