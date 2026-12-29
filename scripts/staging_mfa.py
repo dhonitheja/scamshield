@@ -100,7 +100,9 @@ def drill():
         assert first.get("ChallengeName") == "MFA_SETUP" and "AuthenticationResult" not in first
         challenge = client.associate_software_token(Session=first["Session"])
         seed = challenge["SecretCode"]
-        # Cognito software tokens use the standard six-digit SHA-1 TOTP profile.
+        # Cognito requires HMAC-SHA1 for TOTP only. SHA-256 codes fail verification.
+        # https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-settings-mfa-totp.html
+        # nosemgrep: python.cryptography.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
         otp = TOTP(base64.b32decode(seed + "=" * (-len(seed) % 8)), 6, SHA1(), 30)
         now = int(time.time())
         verify = client.verify_software_token(Session=challenge["Session"], UserCode=otp.generate(now).decode())
