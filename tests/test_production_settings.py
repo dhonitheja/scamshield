@@ -7,6 +7,13 @@ from backend.app.config import validate_startup
 def deployment(monkeypatch):
     for name, value in {
         "SCAMSHIELD_ENV": "production",
+        "REDIS_URL": "redis://redis:6379/0",
+        "REQUIRE_DASHBOARD_MFA": "1",
+        "HOUSEHOLD_ID": "fixture",
+        "GATEWAY_SIGNING_SECRET": "z" * 40,
+        "REQUIRE_TRANSFER_BUDGET": "1",
+        "TRANSFER_BUDGET_CENTS": "100",
+        "TRANSFER_RESERVE_CENTS": "50",
         "PUBLIC_BASE_URL": "https://voice.example.org",
         "TWILIO_ACCOUNT_SID": "AC" + "a" * 32,
         "TWILIO_AUTH_TOKEN": "fixture",
@@ -36,6 +43,20 @@ def deployment(monkeypatch):
         ("PUBLIC_BASE_URL", "https://[::1]"),
         ("PUBLIC_BASE_URL", "https://voice.localhost."),
         ("FORWARDED_ALLOW_IPS", "*"),
+        ("FORWARDED_ALLOW_IPS", "127.0.0.1,0.0.0.0/0"),
+        ("FORWARDED_ALLOW_IPS", "::/0"),
+        ("PUBLIC_BASE_URL", "https://voice.example.org:99999"),
+        ("PUBLIC_BASE_URL", "https://voice.example.org:"),
+        ("PUBLIC_BASE_URL", "https://voice.example.org//"),
+        ("REQUIRE_DASHBOARD_MFA", "0"),
+        ("REQUIRE_TRANSFER_BUDGET", "0"),
+        ("REQUIRE_MANAGED_STATE", "yes"),
+        ("REDIS_URL", ""),
+        ("REDIS_URL", "redis://state.example.org/0"),
+        ("REDIS_URL", "rediss://state.example.org/0"),
+        ("REDIS_URL", "rediss://user:fixture@state.example.org/0?ssl_check_hostname=false"),
+        ("GATEWAY_SIGNING_SECRET", "x" * 32),
+        ("GATEWAY_SIGNING_SECRET", "changeme" + "z" * 40),
         ("TWILIO_ACCOUNT_SID", "ACxxx"),
         ("TWILIO_AUTH_TOKEN", "changeme"),
         ("ANTHROPIC_MODEL", "changeme-model-id"),
@@ -55,6 +76,13 @@ def test_reject_unsafe_configuration(deployment, name, value):
     with pytest.raises(RuntimeError) as error:
         validate_startup()
     assert value not in str(error.value).split()
+
+
+@pytest.mark.parametrize("name", ["REQUIRE_TRANSFER_BUDGET", "REQUIRE_DASHBOARD_MFA"])
+def test_production_requires_explicit_policy(deployment, name):
+    deployment.delenv(name)
+    with pytest.raises(RuntimeError, match=name):
+        validate_startup()
 
 
 def test_managed_state_requires_authenticated_tls(deployment):

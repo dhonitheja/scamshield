@@ -1,0 +1,30 @@
+# Last overlay in scripts/managed_state_smoke.sh. Synthetic credentials only.
+services:
+  provision:
+    image: redis:7.4-alpine
+    profiles: [tools]
+    entrypoint: [sh, -ec]
+    command: ["tar xf - -C /certs && cp /certs/server.crt /trust/ca.crt && chmod 644 /trust/ca.crt && chown -R redis:redis /certs"]
+    volumes: [keys:/certs, trust:/trust]
+  test-state:
+    image: redis:7.4-alpine
+    user: redis
+    volumes: [keys:/certs:ro]
+    networks:
+      default:
+        aliases: [wrong-name]
+    command: ["redis-server","--port","0","--tls-port","6379","--tls-cert-file","/certs/server.crt","--tls-key-file","/certs/server.key","--tls-ca-cert-file","/certs/server.crt","--tls-auth-clients","no","--requirepass","fixture","--save","","--appendonly","no","--slowlog-log-slower-than","-1"]
+    healthcheck:
+      test: ["CMD-SHELL","REDISCLI_AUTH=fixture redis-cli --tls --cacert /certs/server.crt -h test-state ping | grep -q PONG"]
+      interval: 3s
+      retries: 12
+  backend:
+    volumes: [trust:/trust:ro]
+    environment:
+      REDIS_URL: rediss://default:fixture@test-state:6379/0
+      SSL_CERT_FILE: /trust/ca.crt
+    depends_on:
+      test-state: {condition: service_healthy}
+volumes:
+  keys:
+  trust:

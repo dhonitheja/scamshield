@@ -15,7 +15,7 @@ Keep the public route disabled until every applicable gate has recorded evidence
 
 ## Recovery drill
 
-1. Run `sh scripts/production_smoke.sh` and the offline media tests in DEPLOY.md. The smoke test uses an isolated project, fake identity assertions and a real Redis restart. The media test terminates a worker. Keep test fixtures separate from live credentials.
+1. Run `sh scripts/production_smoke.sh`, `sh scripts/managed_state_smoke.sh` and the offline media tests in DEPLOY.md. Check the two replicas independently. During Redis loss each should return 200 for liveness and 503 for readiness. Remove unready instances from traffic. Confirm both return 200 for readiness after recovery and verify the manual pause. The media test terminates a worker. Keep test fixtures separate from live credentials.
 2. On staging, remove one healthy replica from service, drain its connections and verify new synthetic calls reach another replica. Check readiness, room isolation and expired media leases. A lost WebSocket can interrupt an existing call. Do not infer call completion from HTTP health.
 3. Pause transfers before a planned state failover. For unplanned loss, block new routing at the provider. Confirm active legs through the provider and disconnect unsafe bridges. Reconcile spending. Never restore stale permits, transfer tokens or call state from backup. Check for stale replicated permits after failover.
 4. Restore persistent evidence only to an isolated destination. Verify signatures against independently retained trust roots, expiry, deletion and owner authorization. Record actual time to restore and data loss. Never use live calls for this drill.

@@ -1,6 +1,6 @@
 import os
 import re
-from ipaddress import ip_address
+from ipaddress import ip_address, ip_network
 from urllib.parse import urlsplit
 
 from . import languages, transfer_guard
@@ -8,10 +8,14 @@ from . import languages, transfer_guard
 
 def public_origin() -> str:
     """Use the configured Twilio-facing origin even behind a TLS terminator."""
-    origin = os.environ["PUBLIC_BASE_URL"].rstrip("/")
+    origin = os.environ["PUBLIC_BASE_URL"].removesuffix("/")
     parts = urlsplit(origin)
     if (
         parts.scheme != "https"
+        or not origin.startswith("https://")
+        or any(c.isspace() or ord(c) < 32 for c in origin)
+        or parts.port == 0
+        or parts.netloc.endswith(":")
         or not parts.hostname
         or parts.username is not None
         or parts.path
@@ -29,11 +33,19 @@ def relay_url() -> str:
 def validate_startup():
     """Reject unsafe deployment settings without echoing their values."""
     mode = os.getenv("SCAMSHIELD_ENV", "development")
+    if mode == "production":
+        for name in ("REQUIRE_DASHBOARD_MFA", "REQUIRE_TRANSFER_BUDGET"):
+            if os.getenv(name) != "1":
+                raise RuntimeError(f"Production requires {name}")
+    if os.getenv("REQUIRE_MANAGED_STATE", "0") not in ("0", "1"):
+        raise RuntimeError("Invalid managed state policy")
     transfer_guard.limit()
     transfer_guard.controls()
-    if os.getenv("REQUIRE_MANAGED_STATE") == "1":
+    endpoint = os.getenv("REDIS_URL", "")
+    bundled = endpoint == "redis://redis:6379/0"
+    if os.getenv("REQUIRE_MANAGED_STATE") == "1" or (mode == "production" and not bundled):
         try:
-            state = urlsplit(os.getenv("REDIS_URL", ""))
+            state = urlsplit(endpoint)
             if (
                 state.scheme != "rediss"
                 or not state.hostname
@@ -41,6 +53,9 @@ def validate_startup():
                 or state.query
                 or state.fragment
                 or state.port == 0
+                or state.netloc.endswith(":")
+                or any(c.isspace() or ord(c) < 32 for c in endpoint)
+                or not re.fullmatch(r"(?:/[0-9]*)?", state.path)
             ):
                 raise ValueError
         except ValueError:
@@ -54,7 +69,9 @@ def validate_startup():
         secret = os.getenv("GATEWAY_SIGNING_SECRET", "")
         if (
             len(secret.strip()) < 32
-            or secret == os.getenv("DASHBOARD_TOKEN")
+            or secret != secret.strip()
+            or secret.lower().startswith("changeme")
+            or secret in (os.getenv("DASHBOARD_TOKEN"), os.getenv("TWILIO_AUTH_TOKEN"), os.getenv("ANTHROPIC_API_KEY"))
             or not re.fullmatch("[a-zA-Z0-9_-]{3,64}", os.getenv("HOUSEHOLD_ID", ""))
         ):
             raise RuntimeError("Configure an independent gateway secret and household identifier")
@@ -87,8 +104,13 @@ def validate_startup():
         raise RuntimeError("Configure PUBLIC_BASE_URL") from None
     if not host or not _public_host(host.rstrip(".")):
         raise RuntimeError("Configure a public PUBLIC_BASE_URL")
-    if "*" in os.getenv("FORWARDED_ALLOW_IPS", ""):
-        raise RuntimeError("Specify trusted proxy addresses in FORWARDED_ALLOW_IPS")
+    for peer in os.getenv("FORWARDED_ALLOW_IPS", "").split(","):
+        if peer.strip():
+            try:
+                if ip_network(peer.strip()).prefixlen == 0:
+                    raise ValueError
+            except ValueError:
+                raise RuntimeError("Specify trusted proxy addresses in FORWARDED_ALLOW_IPS") from None
     if os.getenv("WHISPER_BRIDGE") == "1":
         app = os.getenv("COACH_APP_SID")
         if app:

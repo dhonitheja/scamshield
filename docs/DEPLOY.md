@@ -17,6 +17,10 @@ ScamShield needs a **persistent public HTTPS origin**. Twilio signs every webhoo
 
 ## Production checks
 
+Direct production launches must explicitly set `REQUIRE_DASHBOARD_MFA=1` and `REQUIRE_TRANSFER_BUDGET=1`. The production Compose overlays already supply these flags. Set the independent gateway secret, household, and positive budget and reserve values before preflight. Wildcard and all-address proxy ranges are rejected. Use only specific proxy addresses or narrowly scoped CIDRs.
+
+Set `REDIS_URL` explicitly. The private Compose service at `redis://redis:6379/0` is the only plaintext exception. Keep that hostname exclusive to the isolated state network. Every other production endpoint requires authenticated TLS, including when `REQUIRE_MANAGED_STATE` is unset. The managed overlay also rejects the plaintext exception.
+
 Set `SCAMSHIELD_ENV=production` in the deployed environment. Development remains the default. Startup rejects missing or example credentials, a short dashboard token, invalid or overlapping destinations, and active demo routes. Use a unique random dashboard token of at least 32 characters. Keep the judge sandbox in a separate development deployment.
 
 Run the following before routing calls. The configuration check uses the container environment and prints no credential values. It cannot check model access, carrier routing, consent, billing limits or the reachability of a public host.
@@ -33,6 +37,8 @@ Use Compose 2.24.4 or newer for the override tags. Create a private `.env.produc
 Run `sh scripts/production_smoke.sh` from the repository root on Linux with Docker Compose and Python. It replaces credentials with fixtures, removes published ports, checks network isolation, verifies readiness and unauthenticated dashboard rejection, then removes its disposable stack. Never deploy the test overlay.
 
 ### Multiple hosts
+
+Run `sh scripts/managed_state_smoke.sh` with Docker Compose, Python, tar and OpenSSL. It uses two isolated backend replicas and disposable TLS Redis. It checks the trusted connection, wrong hostname, invalid password, readiness during Redis loss, and recovery with transfers paused. It removes its temporary certificate, volumes and network at exit. Bind no host ports. This drill simulates dependency loss on one host. Actual managed-service promotion and zone failure require a separate staging test.
 
 For separately scheduled hosts behind a health-checking ingress, append `-f compose.managed-state.yaml` after `-f compose.production.yaml` on every host. This removes the bundled Redis dependency. Set `REDIS_URL` in the private production environment file to a dedicated authenticated `rediss://` endpoint with a trusted certificate, a stable primary endpoint and no URI query parameters. Do not publish the rendered configuration. Use a single writable primary with automatic failover and no sharding. Room and call keys are read together. Redis Cluster cross-slot operations are unsupported.
 
