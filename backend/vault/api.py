@@ -30,7 +30,7 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 async def privacy(request, call_next):
     try:
         response = await call_next(request)
-    except (psycopg.Error, OSError, ValueError, RecursionError):
+    except (psycopg.Error, OSError, ValueError, RecursionError, RuntimeError):
         response = Response(status_code=503)
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"

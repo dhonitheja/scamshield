@@ -1,0 +1,39 @@
+# Overlay for the standalone vault only. Use a dedicated Linux runtime directory.
+services:
+  signer:
+    image: scamshield-vault:local
+    network_mode: none
+    read_only: true
+    user: "10002:10001"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: ["python", "-m", "backend.vault.signer"]
+    environment:
+      SCAMSHIELD_ENV: production
+      VAULT_SIGNER_SOCKET: /ipc/sign.sock
+      VAULT_OWNER: ${VAULT_OWNER:?set vault owner}
+      VAULT_REGISTRY_SHA256: ${VAULT_REGISTRY_SHA256:?supply independent pin}
+    volumes:
+      - ${VAULT_KEYS_DIR:?supply active key directory}:/keys:ro
+      - ${VAULT_PASSWORD_FILE:?supply mounted secret file}:/run/keypass:ro
+      - ${VAULT_PUBLIC_DIR:?supply public-only registry directory}:/trust:ro
+      - ${VAULT_IPC_DIR:?supply dedicated socket directory}:/ipc
+  worker:
+    user: "10001:10001"
+    environment:
+      SCAMSHIELD_ENV: production
+      VAULT_OWNER: ${VAULT_OWNER:?set vault owner}
+      VAULT_SIGNER_SOCKET: /ipc/sign.sock
+      VAULT_REGISTRY_SHA256: ${VAULT_REGISTRY_SHA256:?supply independent pin}
+    volumes: !override
+      - ${VAULT_IPC_DIR:?supply dedicated socket directory}:/ipc:ro
+      - ${VAULT_PUBLIC_DIR:?supply public-only registry directory}:/trust:ro
+    depends_on:
+      signer: {condition: service_started}
+  reader:
+    environment:
+      SCAMSHIELD_ENV: production
+      VAULT_OWNER: ${VAULT_OWNER:?set vault owner}
+      VAULT_REGISTRY_SHA256: ${VAULT_REGISTRY_SHA256:?supply independent pin}
+    volumes: !override
+      - ${VAULT_PUBLIC_DIR:?supply public-only registry directory}:/trust:ro

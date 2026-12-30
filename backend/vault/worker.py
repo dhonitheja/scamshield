@@ -13,6 +13,7 @@ from .capture import QUEUE, JOB_PREFIX
 from .crypto import load_keys, parse, seal, verify, trusted_registry
 from .profile import Job
 from .store import connect
+from . import signer
 
 log = logging.getLogger(__name__)
 REFERENCE = re.compile(re.escape(JOB_PREFIX.encode()) + rb"[0-9a-f]{32}")
@@ -29,7 +30,12 @@ def process(raw, keys, trust, owner, hours):
     now = datetime.now(timezone.utc)
     if expires <= now or closed > now + timedelta(minutes=1):
         raise ValueError("outside retention window")
-    bundle = seal(job, keys, owner)
+    if keys is None:
+        bundle = signer.remote(job, owner, trust)
+    elif os.getenv("SCAMSHIELD_ENV") == "production" or any(e.get("pair") for e in trust.values()):
+        raise RuntimeError("Managed signing requires an isolated signer")
+    else:
+        bundle = seal(job, keys, owner)
     if not verify(bundle, trust, job.incident, owner)["verified"]:
         raise RuntimeError("signing key unavailable")
     with connect() as db:
@@ -47,8 +53,12 @@ def process(raw, keys, trust, owner, hours):
 
 
 def run():
-    directory = Path("/keys")
-    keys = load_keys(directory, Path("/run/keypass").read_bytes())
+    if os.getenv("VAULT_SIGNER_SOCKET"):
+        keys = None
+    elif os.getenv("SCAMSHIELD_ENV") == "production":
+        raise RuntimeError("Production requires an isolated signer")
+    else:
+        keys = load_keys(Path("/keys"), Path("/run/keypass").read_bytes())
     hours = int(os.environ["VAULT_RETENTION_HOURS"])
     if not 1 <= hours <= 720:
         raise ValueError("retention must be 1 to 720 hours")

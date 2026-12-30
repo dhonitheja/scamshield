@@ -44,7 +44,7 @@ def digest(value):
 def trusted_registry(raw):
     """Pin exact registry bytes independently of the registry mount."""
     pin = os.getenv("VAULT_REGISTRY_SHA256", "")
-    if pin or os.getenv("SCAMSHIELD_ENV") == "production":
+    if pin or os.getenv("SCAMSHIELD_ENV") == "production" or os.getenv("VAULT_SIGNER_SOCKET"):
         if digest(raw) != pin:
             raise RuntimeError("Untrusted vault registry")
     return parse(raw)
@@ -80,7 +80,10 @@ def provision(directory, password):
     directory.mkdir(mode=0o700, exist_ok=False)
     for alg, key in keys.items():
         blob = key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.BestAvailableEncryption(password))
-        (directory / alg).write_bytes(blob)
+        target = directory / alg
+        with target.open("xb") as stream:
+            stream.write(blob)
+        target.chmod(0o600)
     return registry(keys)
 
 
@@ -91,7 +94,7 @@ def load_keys(directory, password):
     return keys
 
 
-def seal(job, keys, owner):
+def prepare(job, ids, owner):
     job.check()
     head = "0" * 64
     events = []
@@ -99,7 +102,6 @@ def seal(job, keys, owner):
         item = {**event.model_dump(), "previous": head, "incident": job.incident}
         head = digest(rfc8785.dumps(item))
         events.append(item)
-    ids = {key["algorithm"]: kid for kid, key in registry(keys).items()}
     manifest = {
         **PROFILE,
         "owner": owner,
@@ -109,6 +111,12 @@ def seal(job, keys, owner):
         "closed": events[-1]["at"],
         "keys": ids,
     }
+    return events, manifest
+
+
+def seal(job, keys, owner):
+    ids = {key["algorithm"]: kid for kid, key in registry(keys).items()}
+    events, manifest = prepare(job, ids, owner)
     message = rfc8785.dumps(manifest)
     return dict(events=events, manifest=manifest, signatures={a: encode(keys[a].sign(message)) for a in ALGS})
 
@@ -117,7 +125,7 @@ def check_signature(alg, kid, trust, sig, message):
     try:
         entry = trust[kid]
         der = decode(entry["public"])
-        if entry["status"] != "trusted" or entry["algorithm"] != alg or digest(der) != kid:
+        if entry["status"] not in ("trusted", "retired") or entry["algorithm"] != alg or digest(der) != kid:
             return False
         key = ser.load_der_public_key(der)
         expected = ed25519.Ed25519PublicKey if alg == "Ed25519" else mldsa.MLDSA65PublicKey
@@ -145,6 +153,10 @@ def verify(bundle, trust, incident, owner):
             )
         if set(m["keys"]) != set(ALGS) or set(bundle["signatures"]) != set(ALGS):
             return report
+        entries = [trust[kid] for kid in m["keys"].values()]
+        if any("pair" in e or e.get("status") == "retired" for e in entries):
+            if any(e["pair"] != m["keys"]["Ed25519"] for e in entries) or len({e["status"] for e in entries}) != 1:
+                return report
         raw = []
         head = "0" * 64
         for index, event in enumerate(events, 1):
@@ -178,8 +190,10 @@ def main():
     parser.add_argument("owner")
     args = parser.parse_args()
     try:
-        result = verify(parse(args.bundle.read_bytes()), parse(args.registry.read_bytes()), args.incident, args.owner)
-    except (ValueError, OSError, RecursionError):
+        result = verify(
+            parse(args.bundle.read_bytes()), trusted_registry(args.registry.read_bytes()), args.incident, args.owner
+        )
+    except (ValueError, OSError, RecursionError, RuntimeError):
         result = {"verified": False}
     print(json.dumps(result))
     return 0 if result["verified"] else 1

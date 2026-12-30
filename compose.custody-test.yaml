@@ -1,0 +1,51 @@
+x-fixture: &fixture
+  image: scamshield-vault:local
+  read_only: true
+  user: "10001:10001"
+  security_opt: [no-new-privileges:true]
+  environment:
+    SCAMSHIELD_ENV: production
+    VAULT_OWNER: synthetic
+    VAULT_SIGNER_SOCKET: /ipc/sign.sock
+    VAULT_REGISTRY_SHA256: ${DRILL_PIN:-uninitialized}
+services:
+  admin:
+    <<: *fixture
+    network_mode: none
+    user: "0:0"
+    volumes:
+      - ./backend/vault:/app/backend/vault:ro
+      - ./scripts/custody_fixture.py:/app/drill.py:ro
+      - keys:/keys
+      - secret:/secret
+      - public:/trust
+      - ipc:/ipc
+      - state:/state
+  signer:
+    <<: *fixture
+    network_mode: none
+    user: "10002:10001"
+    cap_drop: [ALL]
+    command: ["python","-m","backend.vault.signer"]
+    volumes:
+      - ./backend/vault:/app/backend/vault:ro
+      - keys:/keys:ro
+      - secret:/run:ro
+      - public:/trust:ro
+      - ipc:/ipc
+  checker:
+    <<: *fixture
+    cap_drop: [ALL]
+    volumes:
+      - ./backend/vault:/app/backend/vault:ro
+      - ./scripts/custody_fixture.py:/app/drill.py:ro
+      - public:/trust:ro
+      - ipc:/ipc:ro
+      - state:/state
+    user: "10001:10001"
+volumes:
+  keys:
+  secret:
+  public:
+  ipc:
+  state:

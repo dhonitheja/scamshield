@@ -78,6 +78,11 @@ jobs:
       - name: Recover signed evidence to a timestamp before deletion
         timeout-minutes: 6
         run: sh scripts/pitr_smoke.sh
+      - name: Verify isolated signing, rotation and revoked evidence export denial
+        timeout-minutes: 5
+        run: |
+          docker build -f backend/vault/Dockerfile -t scamshield-vault:local .
+          sh scripts/custody_smoke.sh
       - name: Test Guardian Whisper across two isolated workers
         timeout-minutes: 5
         run: docker compose -f compose.media-test.yaml run --build --rm -T check

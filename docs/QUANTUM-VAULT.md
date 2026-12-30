@@ -55,6 +55,8 @@ The verifier exits 0 for a verified bundle and 1 for a failed check. The benchma
 
 ## Before real capture
 
+See [independent evidence signing](VAULT-KEYS.md) for the isolated signer, key rotation, emergency revocation and offline recovery drill. Production workers refuse the legacy local-key mode.
+
 Keep this a synthetic pilot until the deployment has consent and retention policies, encrypted storage and backups, automatic purge, protected signing keys, audited key rotation and revocation, independently distributed trust roots, authenticated tenants and an independently retained checkpoint. Local keys and their password reside on the same machine. The local PostgreSQL and Redis configuration is for the isolated lab only.
 
 Use a durable producer with reconciliation for restarts and multi-process routing before promising complete capture. Monitor queue failures and expired or incomplete incidents. Verify end-to-end intervention latency with real telephony separately. The synthetic tests do not establish live SIP header delivery, private audio or DTMF forwarding.

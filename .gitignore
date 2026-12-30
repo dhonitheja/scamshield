@@ -16,6 +16,9 @@ build_spec.py
 .env
 .env.production
 .vault-local/
+.vault-custody/
+**/keys/Ed25519
+**/keys/ML-DSA-65
 .coverage
 .scamshield-ops/
 
