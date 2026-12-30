@@ -17,6 +17,7 @@ build_spec.py
 .env.production
 .vault-local/
 .coverage
+.scamshield-ops/
 
 # Local AI-agent / IDE configuration (personal tooling, not part of the project)
 .agents/

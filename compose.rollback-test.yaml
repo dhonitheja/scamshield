@@ -1,0 +1,19 @@
+x-fixture: &fixture
+  image: python:3.13-slim
+  read_only: true
+  cap_drop: [ALL]
+  user: "65534:65534"
+  volumes: ["./scripts/release_fixture.py:/fixture.py:ro"]
+services:
+  backend:
+    <<: *fixture
+    command: ["python","-B","/fixture.py","8000"]
+    ports: ["127.0.0.1::8000"]
+  dashboard:
+    <<: *fixture
+    command: ["python","-B","/fixture.py","3000"]
+    ports: ["127.0.0.1::3000"]
+networks:
+  default:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"

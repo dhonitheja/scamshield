@@ -1,5 +1,7 @@
 # Release and recovery
 
+See [monitoring, alert delivery and automatic rollback](OPERATIONS.md) for the independent monitor and guarded Compose release procedure.
+
 See [managed failover and point-in-time recovery](MANAGED-RECOVERY.md) for the AWS template, quarantine procedure and offline promotion and WAL replay drills.
 
 See the [temporary AWS staging report](STAGING-VALIDATION.md) for the tested failure modes, cleanup evidence and remaining release gates.

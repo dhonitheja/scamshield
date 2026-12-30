@@ -1,0 +1,31 @@
+[Unit]
+Description=ScamShield private operations monitor and alert dispatcher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=scamshield-monitor
+Group=scamshield-monitor
+WorkingDirectory=/opt/scamshield
+EnvironmentFile=/etc/scamshield/monitor.env
+Environment=OPS_DIRECTORY=/var/lib/scamshield-monitor
+ExecStart=/opt/scamshield/.venv/bin/python -m scripts.operations monitor
+StateDirectory=scamshield-monitor
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+Restart=always
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

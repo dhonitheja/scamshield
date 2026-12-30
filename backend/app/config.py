@@ -35,6 +35,22 @@ def validate_startup():
     from . import cognito
 
     cognito.validate()
+    probe = os.getenv("OPERATIONS_PROBE_TOKEN", "")
+    if probe and (
+        not re.fullmatch(r"[a-zA-Z0-9_-]{32,128}", probe)
+        or probe.lower().startswith("changeme")
+        or any(
+            probe == os.getenv(name)
+            for name in (
+                "TWILIO_AUTH_TOKEN",
+                "DASHBOARD_TOKEN",
+                "GATEWAY_SIGNING_SECRET",
+                "COGNITO_SESSION_KEY",
+                "ANTHROPIC_API_KEY",
+            )
+        )
+    ):
+        raise RuntimeError("Configure a separate operations probe secret")
     mode = os.getenv("SCAMSHIELD_ENV", "development")
     if mode == "production":
         for name in ("REQUIRE_DASHBOARD_MFA", "REQUIRE_TRANSFER_BUDGET"):

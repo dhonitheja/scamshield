@@ -1,9 +1,10 @@
 import asyncio
+import hmac
 import os
 from backend.vault import capture
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from . import (
@@ -59,6 +60,32 @@ app.add_middleware(rate_limit.RateLimit)  # every /twilio, /api and /ws request;
 @app.get("/healthz")
 async def healthz():
     return {"status": "ok"}
+
+
+@app.get("/internal/operations", include_in_schema=False)
+async def operations_probe(request: Request):
+    headers = {"Cache-Control": "no-store"}
+    token = os.getenv("OPERATIONS_PROBE_TOKEN", "")
+    if len(token.strip()) < 32 or not hmac.compare_digest(
+        request.headers.get("authorization", "").encode(), ("Bearer " + token).encode()
+    ):
+        return JSONResponse({}, status_code=404, headers=headers)
+    try:
+        async with asyncio.timeout(2):
+            status = await transfer_guard.overview(state_machine.shared_redis)
+        return JSONResponse(
+            {
+                "paused": status["control"] == "paused",
+                "drained": status["active"] == 0,
+                "capacity": status["active"] >= status["capacity"],
+                "budget": bool(status["budget"] and status["reserved"] + status["reserve"] > status["budget"]),
+                "coach_loss": status["coach_loss"],
+                "ai_restricted": status["ai_restricted"],
+            },
+            headers=headers,
+        )
+    except Exception:
+        return JSONResponse({}, status_code=503, headers=headers)
 
 
 @app.get("/readyz")
