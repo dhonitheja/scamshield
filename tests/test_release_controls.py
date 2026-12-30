@@ -72,6 +72,9 @@ def test_household_mfa_and_private_status(machine, monkeypatch):
             assert client.get("/api/operations", headers=headers).status_code == 401
             for changes in (
                 dict(aud="house-b"),
+                dict(aud=["house-a", "house-b"]),
+                dict(sub="   "),
+                dict(amr=["mfa", None]),
                 dict(role="support"),
                 dict(amr=["pwd"]),
                 dict(exp=now - 1),

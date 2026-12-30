@@ -32,4 +32,18 @@ Both AWS scripts perform cleanup on normal completion and handled failures. An i
 
 ## Remaining release gates
 
+The CI image job runs the production smoke test, Redis TLS outage test and synthetic PostgreSQL restore. The restore starts with an empty destination, stops the source before import and checks exact evidence bytes, both signatures, household isolation and retention. Its timer covers import and verification only. Record full recovery time separately for a managed restore.
+
+Before accepting a gateway, exercise the following through the deployed dashboard with synthetic accounts. Keep transfers paused throughout.
+
+| Scenario | Required result |
+| --- | --- |
+| Valid caregiver session with MFA and one authorized household | Operations returns 200 and paused |
+| Blank subject, malformed authentication methods, multiple audiences or wrong household | Operations returns 401 |
+| Browser supplies its own identity header without a session | Gateway strips the header and denies access |
+| Sign out or remove caregiver membership during a session | Gateway denies new requests, stops renewal and existing streams close by assertion expiry |
+| Identity provider or membership service unavailable | No new assertions or dashboard access |
+
+Record timestamps, status codes and stream closure times only. Keep tokens, session cookies and household identifiers out of reports.
+
 Validate a real identity gateway issuing assertions from verified Cognito sessions, revoked sessions and household membership. Exercise a dedicated multi-zone environment with managed Redis failover, managed PostgreSQL point-in-time restore, independently protected vault keys and realistic data volumes. Confirm monitoring, alert delivery, rollback and external security review before any live pilot. See [production recovery](PRODUCTION-RECOVERY.md).

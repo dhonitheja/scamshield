@@ -108,8 +108,10 @@ def require_dashboard(request: Request) -> None:
                 options={"require": ["exp", "iat", "sub", "amr", "role", "aud", "iss"], "strict_aud": True},
             )
             if (
-                not claims["sub"]
+                not isinstance(claims["sub"], str)
+                or not claims["sub"].strip()
                 or not isinstance(claims["amr"], list)
+                or not all(isinstance(method, str) and method.strip() for method in claims["amr"])
                 or "mfa" not in claims["amr"]
                 or claims["role"] != "caregiver"
                 or type(claims["exp"]) is not int
