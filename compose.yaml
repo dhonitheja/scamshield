@@ -25,6 +25,6 @@ services:
   dashboard:
     build:
       context: ./dashboard
-      args: { BACKEND_ORIGIN: "http://backend:8000" }
+      args: { BACKEND_ORIGIN: "http://backend:8000", NEXT_PUBLIC_COGNITO_ENABLED: "${COGNITO_ENABLED:-0}" }
     ports: ["127.0.0.1:3000:3000"]
     depends_on: [backend]

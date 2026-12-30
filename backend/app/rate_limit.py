@@ -15,6 +15,7 @@ import time
 log = logging.getLogger(__name__)
 WINDOW_SECONDS = 60
 LIMITS = {
+    "/api/session/login": 10,
     "/twilio/": 300,
     "/api/": 120,
     "/ws/": 60,

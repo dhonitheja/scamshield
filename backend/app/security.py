@@ -92,7 +92,12 @@ def redact(text: str) -> str:
     return _SPOKEN_RUN.sub(_mask_spoken, _SENSITIVE_NUMBER.sub("[redacted]", _EMAIL.sub("[redacted]", text)))
 
 
-def require_dashboard(request: Request) -> None:
+async def require_dashboard(request: Request) -> None:
+    from . import cognito
+
+    if cognito.enabled():
+        await cognito.authorize(request)
+        return
     expected = os.getenv("DASHBOARD_TOKEN")
     scheme, _, value = request.headers.get("authorization", "").partition(" ")
     if not expected or scheme.lower() != "bearer" or not hmac.compare_digest(value.encode(), expected.encode()):

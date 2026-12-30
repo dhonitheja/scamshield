@@ -239,12 +239,11 @@ def test_call_closed_logged_on_relay_exit_and_hangup(env, monkeypatch, caplog):
         with client.websocket_connect("/ws/relay", headers=signed("wss://demo.test/ws/relay", {})) as ws:
             ws.send_json({"type": "setup", "callSid": SID, "sessionId": "VX1"})
             ws.receive_json()
-    assert caplog.text.count("event=call_closed") == 1
-    assert "reason=relay_exit" in caplog.text and SID not in caplog.text
-    caplog.clear()
+        assert caplog.text.count("event=call_closed") == 1
+        assert "reason=relay_exit" in caplog.text and SID not in caplog.text
+        caplog.clear()
 
-    monkeypatch.setattr(twilio_webhooks, "twilio_call", AsyncMock())
-    with caplog.at_level(logging.INFO):
-        asyncio.run(twilio_webhooks.hangup_call(machine, SID))
+        monkeypatch.setattr(twilio_webhooks, "twilio_call", AsyncMock())
+        client.portal.call(twilio_webhooks.hangup_call, machine, SID)
     assert "event=call_closed" in caplog.text and "reason=hangup" in caplog.text
     assert f"call_ref={call_ref(SID)}" in caplog.text and SID not in caplog.text

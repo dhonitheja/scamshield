@@ -32,6 +32,9 @@ def relay_url() -> str:
 
 def validate_startup():
     """Reject unsafe deployment settings without echoing their values."""
+    from . import cognito
+
+    cognito.validate()
     mode = os.getenv("SCAMSHIELD_ENV", "development")
     if mode == "production":
         for name in ("REQUIRE_DASHBOARD_MFA", "REQUIRE_TRANSFER_BUDGET"):
@@ -66,7 +69,7 @@ def validate_startup():
     ):
         raise RuntimeError("Invalid production policy")
     if os.getenv("REQUIRE_DASHBOARD_MFA") == "1":
-        secret = os.getenv("GATEWAY_SIGNING_SECRET", "")
+        secret = os.getenv("COGNITO_SESSION_KEY" if cognito.enabled() else "GATEWAY_SIGNING_SECRET", "")
         if (
             len(secret.strip()) < 32
             or secret != secret.strip()
@@ -124,12 +127,14 @@ def validate_startup():
     if not re.fullmatch("AC[0-9A-Fa-f]{32}", os.getenv("TWILIO_ACCOUNT_SID", "")):
         raise RuntimeError("Configure TWILIO_ACCOUNT_SID")
     for name in ("TWILIO_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "DASHBOARD_TOKEN"):
+        if name == "DASHBOARD_TOKEN" and cognito.enabled():
+            continue
         value = os.getenv(name, "").strip()
         if not value or value.lower().startswith("changeme"):
             raise RuntimeError(f"Configure {name}")
     if os.getenv("ANTHROPIC_CLASSIFIER_MODEL", "").strip().lower().startswith("changeme"):
         raise RuntimeError("Configure ANTHROPIC_CLASSIFIER_MODEL")
-    if len(os.environ["DASHBOARD_TOKEN"].strip()) < 32:
+    if not cognito.enabled() and len(os.environ["DASHBOARD_TOKEN"].strip()) < 32:
         raise RuntimeError("Use a random DASHBOARD_TOKEN of at least 32 characters")
     phones = set()
     for name in ("TWILIO_PHONE_NUMBER", "CAREGIVER_PHONE_NUMBER", "SENIOR_PHONE_NUMBER"):

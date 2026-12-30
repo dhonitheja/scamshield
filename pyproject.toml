@@ -32,5 +32,5 @@ warn_unused_ignores = true
 check_untyped_defs = true   # non-strict otherwise (ADR-018); Open Decision 2: 2 findings, annotation-only
 
 [[tool.mypy.overrides]]
-module = ["twilio.*"]
+module = ["twilio.*", "boto3.*", "botocore.*"]
 ignore_missing_imports = true   # twilio 9.x ships no py.typed (verified in .venv)

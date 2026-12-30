@@ -2,6 +2,59 @@
 
 import { useEffect, useRef, useState } from "react";
 
+function cognito() { return process.env.NEXT_PUBLIC_COGNITO_ENABLED === "1"; }
+
+function headers(token, extra = {}) {
+  /** @type {Record<string,string>} */
+  const auth = cognito() ? { "X-ScamShield-Request": "dashboard" } : { Authorization: "Bearer " + token };
+  return { ...auth, ...extra };
+}
+
+async function session(action, data) {
+  const response = await fetch("/api/session/" + action, {
+    method: "POST", cache: "no-store", credentials: "same-origin",
+    headers: headers("", { "Content-Type": "application/json" }), body: JSON.stringify(data),
+  });
+  if (!response.ok) throw new Error();
+  return (await response.json()).step;
+}
+
+function CognitoLogin({ onReady, connecting }) {
+  const [challenge, setChallenge] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  async function submit(event) {
+    event.preventDefault();
+    if (pending || connecting) return;
+    const values = Object.fromEntries(new FormData(event.currentTarget));
+    event.currentTarget.reset();
+    setPending(true);
+    setError("");
+    try {
+      const step = await session(challenge ? "mfa" : "login", values);
+      if (!challenge && step === "mfa") setChallenge(true);
+      else if (challenge && step === "authenticated") onReady();
+      else throw new Error();
+    } catch {
+      setChallenge(false);
+      setError("Sign-in failed. Start again with your username and password.");
+    } finally { setPending(false); }
+  }
+  return <form onSubmit={submit}>
+    {challenge ? <label>Authenticator code
+      <input name="code" autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" required/>
+    </label> : <>
+      <label>Username<input name="username" autoComplete="username" required/></label>
+      <label>Password<input type="password" name="password" autoComplete="current-password" required/></label>
+    </>}
+    <button className="primary" disabled={pending || connecting}>
+      {connecting ? "Connecting…" : challenge ? "Verify code" : "Continue"}
+    </button>
+    {challenge && !connecting && <button type="button" disabled={pending} onClick={() => setChallenge(false)}>Start over</button>}
+    {error && <p role="alert">{error}</p>}
+  </form>;
+}
+
 const terminal = (call) => ["MESSAGE_CLOSED", "APPROVED_TRANSFER"].includes(call?.state);
 const label = (state) => state.toLowerCase().replaceAll("_", " ");
 const band = (risk) => risk >= 70 ? "urgent" : risk >= 40 ? "review" : "low";
@@ -59,7 +112,7 @@ function Operations({ token }) {
     async function poll() {
       try {
         const response = await fetch("/api/operations", {
-          headers: { Authorization: "Bearer " + token },
+          headers: headers(token),
           cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
         });
         if (!response.ok) throw new Error();
@@ -101,6 +154,11 @@ export default function Dashboard() {
   const quotes = records.reduce((sum, item) => sum + (item.evidence?.length || 0), 0);
 
   function signOut(message = "") {
+    if (cognito() && !message) {
+      setNotice("Signing out…");
+      session("logout", {}).then(() => setNotice("Signed out.")).catch(() =>
+        setNotice("Could not confirm sign-out on all devices. Contact your administrator."));
+    }
     operation.current?.abort();
     operation.current = null;
     setBusy(false);
@@ -108,7 +166,7 @@ export default function Dashboard() {
     setAuthenticated(false);
     setCalls({});
     select("");
-    setNotice(message);
+    if (message || !cognito()) setNotice(message);
   }
 
   useEffect(() => {
@@ -119,11 +177,12 @@ export default function Dashboard() {
     async function connect() {
       try {
         const response = await fetch("/api/events", {
-          headers: { Authorization: "Bearer " + token, "Last-Event-ID": cursor },
+          headers: headers(token, { "Last-Event-ID": cursor }),
           signal: controller.signal, cache: "no-store",
         });
-        if (response.status === 401) {
-          signOut("The caregiver access token was rejected.");
+        if (controller.signal.aborted) return;
+        if (response.status === 401 || (cognito() && !response.ok)) {
+          signOut(cognito() ? "Session unavailable. Sign in again." : "The caregiver access token was rejected.");
           return;
         }
         if (!response.ok) throw new Error();
@@ -139,8 +198,10 @@ export default function Dashboard() {
         });
       } catch {
         if (controller.signal.aborted) return;
+        if (cognito()) { signOut("Connection lost. Sign in again."); return; }
       }
       if (!controller.signal.aborted) {
+        if (cognito()) { timer = setTimeout(connect, 250); return; }
         setConnection("Reconnecting");
         setNotice("Connection interrupted. Retrying in two seconds.");
         timer = setTimeout(connect, 2000);
@@ -158,7 +219,7 @@ export default function Dashboard() {
     setNotice("");
     async function post(path, body) {
       const res = await fetch("/api/calls/" + encodeURIComponent(call.callSid) + "/" + path, {
-        method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        method: "POST", headers: headers(token, { "Content-Type": "application/json" }),
         body: JSON.stringify(body), signal: controller.signal,
       });
       if (res.status === 401) { signOut("Sign in again to control this call."); throw new Error(); }
@@ -193,7 +254,7 @@ export default function Dashboard() {
     form.reset(); // the digits are never kept in state or shown again
     try {
       const res = await fetch("/api/safeword", {
-        method: "PUT", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        method: "PUT", headers: headers(token, { "Content-Type": "application/json" }),
         body: JSON.stringify({ digits }),
       });
       if (res.status === 401) return signOut("Sign in again to set the safe word.");
@@ -206,7 +267,7 @@ export default function Dashboard() {
   if (!authenticated) return <main className="entry">
     <div className="login"><Brand/><h1>Caregiver sign in</h1>
       <p>Monitor screened calls and respond to family alerts.</p>
-      <form onSubmit={e => {
+      {cognito() ? <CognitoLogin connecting={Boolean(token)} onReady={() => { setNotice(""); setToken("session"); }}/> : <form onSubmit={e => {
         e.preventDefault();
         const value = new FormData(e.currentTarget).get("token");
         if (value) { setConnection("Connecting"); setNotice(""); setToken(String(value)); }
@@ -215,7 +276,7 @@ export default function Dashboard() {
         <input id="token" type="password" name="token" autoComplete="current-password" required/>
         <button className="primary" disabled={Boolean(token)}> {token ? connection + "…" : "Open dashboard"} </button>
         {token && <button type="button" onClick={() => signOut()}>Cancel</button>}
-      </form><p role="status">{notice}</p>
+      </form>}<p role="status">{notice}</p>
     </div></main>;
 
   return <>

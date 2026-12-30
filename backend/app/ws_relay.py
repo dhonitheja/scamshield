@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 
+import anyio
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from redis.exceptions import RedisError
 
@@ -542,24 +543,27 @@ async def relay(ws: WebSocket) -> None:
     except (ValueError, KeyError, TimeoutError):
         await ws.close(code=1008)
     finally:
-        # A failed reader has already delivered its exception through result().
-        if reader is not None and not reader.done():
-            await cancel(reader)
-        if reply is not None and not reply.done():
-            await cancel(reply)
-        await cancel(assessment)
-        if machine is not None:
-            try:
-                # Alerts first: a pending Urgent claim must see a live call, not MESSAGE_CLOSED.
-                if alerts:
-                    await asyncio.wait(alerts, timeout=ALERT_WAIT_SECONDS)
-                # StateContention/outage on teardown: /twilio/status and the state TTL reconcile
-                with suppress(RedisError):
-                    if attached:
-                        closed = await machine.close_message(sid, relay_id=relay_id)
-                        if closed.relay_id == relay_id:
-                            if not ended:
-                                log.info("event=call_closed call_ref=%s reason=relay_exit", call_ref(sid))
-                            await publish_call(machine, sid, closed)
-            finally:
-                await machine.aclose()
+        # A disconnect can cancel the enclosing ASGI scope midway through cleanup.
+        # Bound the shield so a stalled dependency cannot keep the worker alive.
+        with anyio.move_on_after(ALERT_WAIT_SECONDS + 5, shield=True) as cleanup:
+            if reader is not None and not reader.done():
+                await cancel(reader)
+            if reply is not None and not reply.done():
+                await cancel(reply)
+            await cancel(assessment)
+            if machine is not None:
+                try:
+                    # Pending urgent claims need a live call before the state closes.
+                    if alerts:
+                        await asyncio.wait(alerts, timeout=ALERT_WAIT_SECONDS)
+                    with suppress(RedisError):
+                        if attached:
+                            closed = await machine.close_message(sid, relay_id=relay_id)
+                            if closed.relay_id == relay_id:
+                                if not ended:
+                                    log.info("event=call_closed call_ref=%s reason=relay_exit", call_ref(sid))
+                                await publish_call(machine, sid, closed)
+                finally:
+                    await machine.aclose()
+        if cleanup.cancel_called:
+            log.warning("event=relay_cleanup_timeout")

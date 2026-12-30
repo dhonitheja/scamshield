@@ -46,7 +46,9 @@ Provision the managed service outside Compose. Verify TLS identity, network rest
 
 ### Production identity and household boundary
 
-The production overlay requires MFA and an admission budget. Use one backend deployment, private Redis, Twilio routing configuration and independent secrets per household. Never share a Redis database across households. Set `HOUSEHOLD_ID` to a non-personal identifier and provision an independent random `GATEWAY_SIGNING_SECRET` of at least 32 bytes in the identity gateway and backend only. Keep the separate caregiver bearer token. Neither secret belongs in client-side code.
+The production overlay requires MFA and an admission budget. Use one backend deployment, private Redis, Twilio routing configuration and independent secrets per household. Never share a Redis database across households. Set `HOUSEHOLD_ID` to a non-personal identifier.
+
+For the integrated Cognito gateway follow [Cognito deployment and offline tests](COGNITO.md). This mode rejects bearer tokens and external identity headers. The following external gateway instructions apply only when `COGNITO_ENABLED=0`. For that mode provision an independent random `GATEWAY_SIGNING_SECRET` of at least 32 bytes in the identity gateway and backend only. Keep the separate caregiver bearer token. Neither secret belongs in client-side code.
 
 Place a trusted sign-in gateway in front of the dashboard including every `/api/` path. Require MFA, caregiver membership and a current session. Strip incoming `X-ScamShield-Identity` and issue a fresh HS256 assertion in that header on each authenticated upstream request. The gateway must set `iss=scamshield-gateway`, a nonempty subject, a single audience equal to this household, `role=caregiver`, an `amr` array containing `mfa` only after successful MFA, and integer `iat` and `exp` at most 300 seconds apart. Synchronize clocks. The backend stops sending events after expiration. Configure the gateway to deny unauthenticated requests and never log tokens, cookies, transcripts or query strings. Keep the app ports private. The sample reverse proxy alone cannot issue assertions.
 

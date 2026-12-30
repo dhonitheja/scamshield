@@ -53,9 +53,13 @@ def test_senior_text_is_off_by_default_and_failure_keeps_the_transfer(env, monke
 
     monkeypatch.setenv("SENIOR_TRANSFER_SMS", "1")
     env["senior"].side_effect = RuntimeError("sms down")
-    machine = CallStateMachine(FakeRedis())
-    asyncio.run(transferred(machine, "CA2", 10))  # no exception reaches the caregiver's approval
-    assert asyncio.run(machine.snapshot("CA2")).state == "APPROVED_TRANSFER"
+
+    async def verify_transfer():
+        machine = CallStateMachine(FakeRedis())
+        await transferred(machine, "CA2", 10)
+        assert (await machine.snapshot("CA2")).state == "APPROVED_TRANSFER"
+
+    asyncio.run(verify_transfer())
 
 
 @pytest.mark.parametrize("code", ["te", "hi", "es"])

@@ -31,13 +31,16 @@ async def get_machine():
 
 async def stream_events(redis, cursor, expires=None):
     while expires is None or time.time() < expires:
-        batches = await redis.xread({STREAM: cursor}, count=64, block=15000)
+        wait = 15000 if expires is None else max(1, min(15000, int((expires - time.time()) * 1000)))
+        batches = await redis.xread({STREAM: cursor}, count=64, block=wait)
         if expires is not None and time.time() >= expires:
             return
         if not batches:
             yield ": heartbeat\n\n"
         for _, events in batches:
             for entry_id, fields in events:
+                if expires is not None and time.time() >= expires:
+                    return
                 cursor = entry_id.decode() if isinstance(entry_id, bytes) else entry_id
                 data = fields.get("event") or fields[b"event"]
                 if isinstance(data, bytes):
