@@ -62,9 +62,15 @@ jobs:
       - name: Verify Redis TLS and two-replica outage recovery
         timeout-minutes: 6
         run: sh scripts/managed_state_smoke.sh
+      - name: Promote TLS Redis replica and reject replicated transfer permits
+        timeout-minutes: 5
+        run: sh scripts/failover_smoke.sh
       - name: Restore synthetic evidence and verify signatures, ownership and retention
         timeout-minutes: 6
         run: sh scripts/restore_smoke.sh
+      - name: Recover signed evidence to a timestamp before deletion
+        timeout-minutes: 6
+        run: sh scripts/pitr_smoke.sh
       - name: Test Guardian Whisper across two isolated workers
         timeout-minutes: 5
         run: docker compose -f compose.media-test.yaml run --build --rm -T check

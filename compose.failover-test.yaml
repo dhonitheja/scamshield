@@ -1,0 +1,26 @@
+services:
+  standby:
+    image: redis:7.4-alpine
+    user: redis
+    volumes: [keys:/certs:ro]
+    command: ["redis-server","--port","0","--tls-port","6379","--tls-cert-file","/certs/server.crt","--tls-key-file","/certs/server.key","--tls-ca-cert-file","/certs/server.crt","--tls-auth-clients","no","--tls-replication","yes","--masterauth","fixture","--requirepass","fixture","--save","","--appendonly","no","--replicaof","test-state","6379"]
+  backend:
+    image: scamshield-failover-check:local
+    build: .
+    environment:
+      REQUIRE_MANAGED_STATE: "1"
+      TRANSFER_GUARD: "1"
+      TRANSFER_BUDGET_CENTS: "100"
+      TRANSFER_RESERVE_CENTS: "50"
+    volumes:
+      - ./backend:/app/backend:ro
+      - ./scripts/failover_fixture.py:/app/failover_fixture.py:ro
+    command: ["python", "failover_fixture.py"]
+    healthcheck:
+      disable: true
+  test-state:
+    # Allow the original writer to follow the promoted node over TLS.
+    command: ["redis-server","--port","0","--tls-port","6379","--tls-cert-file","/certs/server.crt","--tls-key-file","/certs/server.key","--tls-ca-cert-file","/certs/server.crt","--tls-auth-clients","no","--tls-replication","yes","--masterauth","fixture","--requirepass","fixture","--save","","--appendonly","no","--repl-diskless-sync-delay","0"]
+networks:
+  default:
+    internal: true

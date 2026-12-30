@@ -20,10 +20,10 @@ def select(host, role):
     os.environ["VAULT_DATABASE_URL"] = f"postgresql://{role}:{password}@{host}/postgres"
 
 
-def seed():
+def seed(*, physical=False):
     passwords = {role + "_PASSWORD": secrets.token_hex(24) for role in ("WRITER", "READER", "RETENTION")}
     os.environ.update(passwords)
-    for host in ("original", "restored"):
+    for host in ("original",) if physical else ("original", "restored"):
         select(host, "postgres")
         store.initialize()
     select("original", "writer")
@@ -76,4 +76,4 @@ def verify():
 
 
 if __name__ == "__main__":
-    {"seed": seed, "verify": verify}[sys.argv[1]]()
+    {"seed": seed, "physical": lambda: seed(physical=True), "verify": verify}[sys.argv[1]]()

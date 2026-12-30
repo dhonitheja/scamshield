@@ -117,6 +117,12 @@ CALL_STATE_TTL_SECONDS = call_state_ttl()
 
 
 def connect() -> Redis:
+    if os.getenv("REQUIRE_MANAGED_STATE") == "1":
+        from redis.asyncio.retry import Retry
+        from redis.backoff import NoBackoff
+
+        # A lost response may already have committed. Never replay writes across promotion.
+        return Redis.from_url(os.environ["REDIS_URL"], socket_connect_timeout=1, retry=Retry(NoBackoff(), 0))
     return Redis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379/0"))
 
 

@@ -15,6 +15,7 @@ from . import (
     rate_limit,
     sandbox,
     state_machine,
+    transfer_guard,
     twilio_webhooks,
     whisper_bridge,
     ws_relay,
@@ -63,8 +64,14 @@ async def healthz():
 @app.get("/readyz")
 async def readyz():
     try:
-        # A None client (no lifespan) raises AttributeError and lands in the same branch.
-        await asyncio.wait_for(state_machine.shared_redis.ping(), READY_TIMEOUT_SECONDS)  # type: ignore[union-attr, arg-type]  # None by design (above); redis stub Awaitable|bool
+        client = state_machine.shared_redis
+        if client is None:
+            raise RuntimeError
+        async with asyncio.timeout(READY_TIMEOUT_SECONDS):
+            if os.getenv("REQUIRE_MANAGED_STATE") == "1":
+                await transfer_guard.check_primary(client)
+            else:
+                await client.ping()  # type: ignore[misc]
     except Exception:
         return JSONResponse({"status": "redis_unreachable"}, status_code=503)
     return {"status": "ready"}

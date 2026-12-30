@@ -1,0 +1,111 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private single-household Redis writer with failover and PostgreSQL evidence storage
+Parameters:
+  Vpc:
+    Type: AWS::EC2::VPC::Id
+  PrivateSubnets:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Private subnets in at least two different availability zones
+  BackendSecurityGroup:
+    Type: AWS::EC2::SecurityGroup::Id
+  VaultSecurityGroup:
+    Type: AWS::EC2::SecurityGroup::Id
+Resources:
+  CacheNetwork:
+    Type: AWS::ElastiCache::SubnetGroup
+    Properties:
+      Description: Private transfer state
+      SubnetIds: {Ref: PrivateSubnets}
+  CacheFirewall:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: TLS from backend only
+      VpcId: {Ref: Vpc}
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 6379
+          ToPort: 6379
+          SourceSecurityGroupId: {Ref: BackendSecurityGroup}
+  CachePassword:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      GenerateSecretString:
+        PasswordLength: 48
+        ExcludePunctuation: true
+  CacheParameters:
+    Type: AWS::ElastiCache::ParameterGroup
+    Properties:
+      CacheParameterGroupFamily: redis7
+      Description: Never evict session or admission data under memory pressure
+      Properties:
+        maxmemory-policy: noeviction
+  State:
+    Type: AWS::ElastiCache::ReplicationGroup
+    Properties:
+      ReplicationGroupDescription: Ephemeral transfer state
+      Engine: redis
+      EngineVersion: '7.1'
+      CacheNodeType: cache.t4g.small
+      NumCacheClusters: 2
+      AutomaticFailoverEnabled: true
+      MultiAZEnabled: true
+      TransitEncryptionEnabled: true
+      TransitEncryptionMode: required
+      AtRestEncryptionEnabled: true
+      SnapshotRetentionLimit: 0
+      AuthToken:
+        Fn::Sub: '{{resolve:secretsmanager:${CachePassword}:SecretString}}'
+      CacheParameterGroupName: {Ref: CacheParameters}
+      CacheSubnetGroupName: {Ref: CacheNetwork}
+      SecurityGroupIds: [{Ref: CacheFirewall}]
+  VaultNetwork:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Private evidence database
+      SubnetIds: {Ref: PrivateSubnets}
+  VaultFirewall:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: PostgreSQL from vault only
+      VpcId: {Ref: Vpc}
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: {Ref: VaultSecurityGroup}
+  VaultParameters:
+    Type: AWS::RDS::DBParameterGroup
+    Properties:
+      Family: postgres17
+      Description: Require encrypted PostgreSQL connections
+      Parameters:
+        rds.force_ssl: '1'
+  Evidence:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      Engine: postgres
+      EngineVersion: '17'
+      DBInstanceClass: db.t4g.medium
+      AllocatedStorage: '50'
+      StorageType: gp3
+      MasterUsername: vault_admin
+      ManageMasterUserPassword: true
+      BackupRetentionPeriod: 14
+      CopyTagsToSnapshot: true
+      DeleteAutomatedBackups: false
+      DeletionProtection: true
+      MultiAZ: true
+      PubliclyAccessible: false
+      StorageEncrypted: true
+      DBSubnetGroupName: {Ref: VaultNetwork}
+      DBParameterGroupName: {Ref: VaultParameters}
+      VPCSecurityGroups: [{Ref: VaultFirewall}]
+Outputs:
+  WriterHost:
+    Value: {Fn::GetAtt: [State, PrimaryEndPoint.Address]}
+  CacheSecretArn:
+    Value: {Ref: CachePassword}
+  EvidenceIdentifier:
+    Value: {Ref: Evidence}

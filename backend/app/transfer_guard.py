@@ -92,8 +92,37 @@ def parse(raw):
     return raw
 
 
+async def primary_prefix(redis):
+    if os.getenv("REQUIRE_MANAGED_STATE") != "1":
+        return ""
+    info = await redis.info("replication")
+    epoch = str(info.get("master_replid", ""))
+    if info.get("role") != "master" or not re.fullmatch("[a-f0-9]{40}", epoch) or epoch == "0" * 40:
+        raise RedisError("Writable Redis primary required")
+    return epoch + ":"
+
+
+async def check_primary(client):
+    try:
+        await primary_prefix(client)
+    except (RedisError, asyncio.CancelledError):
+        # Re-resolve the writer endpoint without interrupting unrelated requests.
+        await client.connection_pool.disconnect(inuse_connections=False)
+        raise
+
+
+def active_permit(raw, prefix):
+    if isinstance(raw, bytes):
+        raw = raw.decode("ascii", errors="replace")
+    if not raw or not raw.startswith(prefix):
+        return None
+    return parse(raw[len(prefix) :])
+
+
 async def current(redis):
-    permit = parse(await redis.get(PERMIT))
+    permit = active_permit(await redis.get(PERMIT), await primary_prefix(redis))
+    if not permit:
+        deny("paused")
     if ai_guard.enabled():
         blocked, epoch = await redis.mget(ai_guard.OPEN, ai_guard.EPOCH)
         if blocked is not None:
@@ -152,6 +181,8 @@ async def admit(redis, expected, *, reserve=False, sid=None):
                         pipe.zadd(ATTEMPTS, {secrets.token_hex(16): now})
                         pipe.expire(ATTEMPTS, 65)
                         await pipe.execute()
+                        if os.getenv("REQUIRE_MANAGED_STATE") == "1" and await current(redis) != expected:
+                            deny("stale_approval")
                         return
                 except WatchError:
                     await asyncio.sleep(0.005)
@@ -166,11 +197,11 @@ async def operate(redis, action):
     if action == "pause":
         await redis.delete(PERMIT)
     elif action == "enable":
-        await redis.set(PERMIT, secrets.token_hex(16), nx=True)
+        await redis.set(PERMIT, await primary_prefix(redis) + secrets.token_hex(16), nx=True)
     elif action != "status":
         raise ValueError("Unknown command")
     raw, blocked = await redis.mget(PERMIT, ai_guard.OPEN)
-    state = "enabled" if raw and parse(raw) else "paused"
+    state = "enabled" if active_permit(raw, await primary_prefix(redis)) else "paused"
     if state == "enabled" and blocked is not None and ai_guard.enabled():
         state = "restricted-ai"
     if action != "status":

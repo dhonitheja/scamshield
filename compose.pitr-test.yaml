@@ -1,0 +1,13 @@
+services:
+  verifier:
+    image: scamshield-pitr-verifier:local
+  original:
+    command: ["postgres", "-c", "archive_mode=on", "-c", "archive_command=test ! -f /wal/%f && cp %p /wal/%f"]
+    volumes: [wal:/wal, base:/base]
+  restored:
+    environment:
+      PGDATA: /base/target
+    volumes: [wal:/wal:ro, base:/base]
+volumes:
+  wal:
+  base:
