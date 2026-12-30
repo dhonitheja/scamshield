@@ -20,6 +20,7 @@ def administer(action):
     os.umask(0o077)
     os.chown("/ipc", 10002, 10001)
     # The worker group needs traversal to reach sign.sock, but cannot list or modify this directory.
+    # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
     os.chmod("/ipc", 0o710)
     os.chown("/state", 10001, 10001)
     temp = Path("/keys") / action
@@ -50,6 +51,8 @@ def database(role):
 
 
 def check(action):
+    assert os.access("/ipc", os.X_OK)
+    assert not os.access("/ipc", os.R_OK) and not os.access("/ipc", os.W_OK)
     assert not Path("/keys").exists() and not Path("/run/keypass").exists()
     if action == "init":
         credentials.write_text(
