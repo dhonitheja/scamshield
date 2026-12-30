@@ -40,7 +40,7 @@ Use compose.vault-signer.yaml after compose.vault.yaml for the synthetic lab. It
 
 - VAULT_KEYS_DIR points to the active keys subdirectory, readable only by signer UID 10002. VAULT_PASSWORD_FILE points to its separately mounted secret.
 - VAULT_PUBLIC_DIR holds only registry.json, readable by all three services. Supply the matching VAULT_REGISTRY_SHA256 independently to each service. VAULT_OWNER must identify the same household throughout.
-- VAULT_IPC_DIR is an empty private runtime directory owned by 10002:10001 with mode 0750. The worker runs as 10001:10001 and mounts it read-only. Run one signer per directory.
+- VAULT_IPC_DIR is an empty private runtime directory owned by 10002:10001 with mode 0710. The worker runs as 10001:10001 and mounts it read-only. Its group can traverse the directory to reach the known socket path without listing its contents. Run one signer per directory.
 - Recreate signer, reader and worker with the approved revision. Check one synthetic seal, verification and export, previous generation policy and denial using a stale pin. Verify the worker has no private mounts. Keep old images that require private keys in the worker out of rollback plans.
 - For command-line verification set SCAMSHIELD_ENV=production and VAULT_REGISTRY_SHA256 to the latest approved pin before invoking backend.vault.crypto. A stale verifier holding both old configuration and old registry will not learn of revocations automatically.
 

@@ -19,7 +19,8 @@ owner = "synthetic"
 def administer(action):
     os.umask(0o077)
     os.chown("/ipc", 10002, 10001)
-    os.chmod("/ipc", 0o750)
+    # The worker group needs traversal to reach sign.sock, but cannot list or modify this directory.
+    os.chmod("/ipc", 0o710)
     os.chown("/state", 10001, 10001)
     temp = Path("/keys") / action
     secret = secrets.token_bytes(48)
