@@ -5,6 +5,7 @@ from backend.vault import capture
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from . import (
@@ -55,6 +56,12 @@ app.include_router(dashboard_api.router)
 app.include_router(cognito.router)
 app.include_router(sandbox.router)  # off unless SANDBOX_ENABLED=1
 app.add_middleware(rate_limit.RateLimit)  # every /twilio, /api and /ws request; health probes stay unlimited
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_input(request: Request, exc: RequestValidationError):
+    # Framework validation details can include the submitted credential or safe word.
+    return JSONResponse({"detail": "Invalid request"}, status_code=422, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/healthz")

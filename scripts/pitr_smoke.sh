@@ -3,6 +3,10 @@ set -eu
 export COMPOSE_DISABLE_ENV_FILE=1
 project="shield-pitr-$$-$(date +%s)"
 stack() {
+    if [ "${OFFLINE_DRILL:-0}" = 1 ]; then
+        docker compose -p "$project" -f compose.restore-test.yaml -f compose.pitr-test.yaml -f compose.recovery-offline.yaml "$@"
+        return
+    fi
     docker compose -p "$project" -f compose.restore-test.yaml -f compose.pitr-test.yaml "$@"
 }
 trap 'stack down -v' EXIT

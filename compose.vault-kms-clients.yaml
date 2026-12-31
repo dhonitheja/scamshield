@@ -1,19 +1,31 @@
 # Apply to the vault worker and reader only. Run the signer as a separate project.
 services:
   worker:
+    networks: !override [vault-data]
     user: "10001:10001"
-    environment:
+    env_file: !override ["${VAULT_WRITER_ENV:?set protected writer environment file}"]
+    depends_on: !reset {}
+    environment: !override
       SCAMSHIELD_ENV: production
       VAULT_OWNER: ${VAULT_OWNER:?set vault owner}
       VAULT_SIGNER_SOCKET: /ipc/sign.sock
       VAULT_REGISTRY_SHA256: ${VAULT_REGISTRY_SHA256:?supply independent pin}
     volumes: !override
+      - ${VAULT_DB_CA:?set database root certificate}:/trust-db/ca.pem:ro
       - ${VAULT_IPC_DIR:?supply dedicated socket directory}:/ipc:ro
       - ${VAULT_PUBLIC_DIR:?supply public registry directory}:/trust:ro
   reader:
+    networks: !override [vault-data, review]
+    env_file: !override ["${VAULT_READER_ENV:?set protected reader environment file}"]
+    depends_on: !reset {}
     environment:
       SCAMSHIELD_ENV: production
       VAULT_OWNER: ${VAULT_OWNER:?set vault owner}
       VAULT_REGISTRY_SHA256: ${VAULT_REGISTRY_SHA256:?supply independent pin}
     volumes: !override
+      - ${VAULT_DB_CA:?set database root certificate}:/trust-db/ca.pem:ro
       - ${VAULT_PUBLIC_DIR:?supply public registry directory}:/trust:ro
+networks:
+  vault-data:
+    external: true
+    name: ${VAULT_DATA_NETWORK:?supply restricted private data network}

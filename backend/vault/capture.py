@@ -4,6 +4,8 @@ import asyncio
 import hashlib
 import logging
 import os
+import re
+from urllib.parse import urlsplit
 import time
 import uuid
 from contextlib import asynccontextmanager, suppress
@@ -127,6 +129,27 @@ def record(sid, kind, **data):
         log.warning("event=vault_capture_failed")
 
 
+def validate_queue(url):
+    if os.getenv("SCAMSHIELD_ENV") != "production":
+        return
+    try:
+        endpoint = urlsplit(url)
+        if (
+            endpoint.scheme != "rediss"
+            or not endpoint.hostname
+            or not endpoint.password
+            or endpoint.port == 0
+            or endpoint.netloc.endswith(":")
+            or endpoint.query
+            or endpoint.fragment
+            or not re.fullmatch(r"(?:/[0-9]*)?", endpoint.path)
+            or any(c.isspace() or ord(c) < 32 for c in url)
+        ):
+            raise ValueError
+    except (ValueError, TypeError):
+        raise RuntimeError("Vault queue requires authenticated TLS") from None
+
+
 @asynccontextmanager
 async def lifespan():
     global _active
@@ -134,6 +157,7 @@ async def lifespan():
     if os.getenv("EVIDENCE_VAULT_ENABLED") != "1" or not url or os.getenv("VAULT_CAPTURE_APPROVED") != "1":
         yield
         return
+    validate_queue(url)
     recorder = Recorder()
     task = asyncio.create_task(recorder.drain(url))
     _active = recorder

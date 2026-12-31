@@ -9,7 +9,7 @@ from pathlib import Path
 import redis
 import rfc8785
 
-from .capture import QUEUE, JOB_PREFIX
+from .capture import QUEUE, JOB_PREFIX, validate_queue
 from .crypto import load_keys, parse, seal, verify, trusted_registry
 from .profile import Job
 from .store import connect
@@ -48,8 +48,11 @@ def process(raw, keys, trust, owner, hours):
             existing = db.execute(
                 "SELECT body FROM incidents WHERE owner=%s AND incident=%s", (owner, job.incident)
             ).fetchone()
-            if not existing or parse(bytes(existing[0]))["events"] != bundle["events"]:
+            prior = parse(bytes(existing[0])) if existing else None
+            if not isinstance(prior, dict) or prior.get("events") != bundle["events"]:
                 raise ValueError("conflicting duplicate")
+            if not verify(prior, trust, job.incident, owner)["verified"]:
+                raise RuntimeError("Unverified existing evidence")
 
 
 def run():
@@ -62,6 +65,7 @@ def run():
     hours = int(os.environ["VAULT_RETENTION_HOURS"])
     if not 1 <= hours <= 720:
         raise ValueError("retention must be 1 to 720 hours")
+    validate_queue(os.environ["VAULT_QUEUE_URL"])
     client = redis.Redis.from_url(os.environ["VAULT_QUEUE_URL"], socket_timeout=3)
     delay = 1
     migrated = False

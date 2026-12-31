@@ -81,6 +81,14 @@ def login(client, stub):
     return client.cookies[cognito.CHALLENGE]
 
 
+def test_replaced_challenge_is_consumed(gateway):
+    client, stub = gateway
+    old = login(client, stub)
+    assert login(client, stub) != old
+    response = client.post("/api/session/mfa", headers={"Cookie": cognito.CHALLENGE + "=" + old}, json=CODE)
+    assert response.status_code == 401
+
+
 def authenticate(client, stub):
     challenge = login(client, stub)
     stub.add_response(

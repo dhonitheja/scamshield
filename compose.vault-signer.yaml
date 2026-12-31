@@ -33,7 +33,7 @@ services:
       signer: {condition: service_started}
   reader:
     environment:
-      SCAMSHIELD_ENV: production
+      SCAMSHIELD_ENV: development
       VAULT_OWNER: ${VAULT_OWNER:?set vault owner}
       VAULT_REGISTRY_SHA256: ${VAULT_REGISTRY_SHA256:?supply independent pin}
     volumes: !override

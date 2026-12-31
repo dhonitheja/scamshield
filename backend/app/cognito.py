@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -142,6 +143,25 @@ async def member(token):
         params["NextToken"] = result["NextToken"]
 
 
+async def login_limit(redis, username):
+    # A separate shared bucket survives worker changes. Never store the login name.
+    label = ("login:" + os.environ["COGNITO_POOL_ID"] + ":" + username.strip().casefold()).encode()
+    digest = hmac.digest(os.environ["COGNITO_SESSION_KEY"].encode(), label, "sha256").hex()
+    key = "identity:attempts:" + digest
+    async with redis.pipeline(transaction=True) as pipe:
+        pipe.incr(key)
+        pipe.expire(key, 60, nx=True)
+        count, _ = await pipe.execute()
+    if count > 10:
+        raise HTTPException(429, "Try again later", headers={"Retry-After": "60", "Cache-Control": "no-store"})
+
+
+async def discard_cookie(redis, request, cookie):
+    value = request.cookies.get(cookie, "")
+    if re.fullmatch(r"[a-zA-Z0-9_-]{43}", value):
+        await redis.delete(storage_key(cookie, value))
+
+
 async def authorize(request):
     boundary(request)
     redis = state_machine.shared_redis
@@ -194,6 +214,7 @@ async def session(action: str, request: Request):
     client = os.environ["COGNITO_CLIENT_ID"]
     try:
         if action == "logout":
+            await discard_cookie(redis, request, CHALLENGE)
             _, token, _ = await read(redis, request, COOKIE, consume=True)
             await aws("global_sign_out", AccessToken=token)
             response = JSONResponse({"step": "signed-out"}, headers={"Cache-Control": "no-store"})
@@ -205,6 +226,8 @@ async def session(action: str, request: Request):
             username = data["username"]
             if len(username) > 128 or len(data["password"]) > 256:
                 raise denied()
+            await login_limit(redis, username)
+            await discard_cookie(redis, request, CHALLENGE)
             # Bind the app client to the exact pool used for group authorization.
             pool = os.environ["COGNITO_POOL_ID"]
             settings = await aws("describe_user_pool_client", UserPoolId=pool, ClientId=client)
@@ -225,7 +248,7 @@ async def session(action: str, request: Request):
             if result.get("ChallengeName") != "SOFTWARE_TOKEN_MFA" or "AuthenticationResult" in result:
                 raise denied()
             return await store(redis, CHALLENGE, [username, result["Session"]], CHALLENGE_SECONDS)
-        if action == "mfa" and re.fullmatch("[0-9]{6}", data.get("code", "")):
+        if action == "mfa" and set(data) == {"code"} and re.fullmatch("[0-9]{6}", data["code"]):
             _, (username, challenge), _ = await read(redis, request, CHALLENGE, consume=True)
             result = await aws(
                 "respond_to_auth_challenge",
@@ -242,6 +265,7 @@ async def session(action: str, request: Request):
             seconds = min(SESSION_SECONDS, int(auth["ExpiresIn"]) - 5)
             if seconds < 1:
                 raise denied()
+            await discard_cookie(redis, request, COOKIE)
             response = await store(redis, COOKIE, token, seconds)
             response.delete_cookie(CHALLENGE, secure=True, httponly=True, samesite="strict", path="/")
             return response

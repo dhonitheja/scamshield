@@ -4,13 +4,14 @@ import json
 import os
 import secrets
 import sys
+import tempfile
 from pathlib import Path
 
 from fastapi import HTTPException
 
 from backend.vault import api, crypto, profile, store, worker
 
-checkpoint = Path("/tmp/trust.json")
+checkpoint = Path(tempfile.gettempdir()) / "trust.json"
 incident = profile.DEMO
 owner = "staging"
 
@@ -47,7 +48,9 @@ def seed(*, physical=False):
     select("original", "reader")
     body = api.read(incident, owner)
     assert crypto.verify(crypto.parse(body), trust, incident, owner)["verified"]
-    checkpoint.write_text(json.dumps([passwords, trust, crypto.digest(body)]))
+    fd = os.open(checkpoint, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as stream:
+        json.dump([passwords, trust, crypto.digest(body)], stream)
 
 
 def verify():

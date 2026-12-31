@@ -78,6 +78,11 @@ def test_seal_retry_and_offline(config, message, monkeypatch, tmp_path):
         submit()
         with pytest.raises(ValueError, match="conflicting"):
             submit()
+        invalid = crypto.parse(sealed)
+        invalid["signatures"]["Ed25519"] = ""
+        db.execute.return_value.fetchone.side_effect = [None, (json.dumps(invalid).encode(),)]
+        with pytest.raises(RuntimeError, match="Unverified existing"):
+            submit()
         with pytest.raises(ValueError, match="retention"):
             worker.process(message, keys, trust, "test", 0)
         with pytest.raises(RuntimeError):

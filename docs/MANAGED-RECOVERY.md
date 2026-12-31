@@ -24,10 +24,11 @@ The database uses managed administrator credentials. Provision separate applicat
 
 ## Repeatable offline drills
 
-With locally prepared images tagged `scamshield-failover-check:local` (backend) and `scamshield-pitr-verifier:local` (vault verifier), plus cached redis:7.4-alpine and postgres:17-alpine, run the following from the repository root.
+Prepare local images tagged `scamshield-failover-check:local` (backend) and `scamshield-vault:local` (vault verifier), plus cached redis:7.4-alpine and postgres:17-alpine. Both PostgreSQL drills mount the current vault source read-only over the cached dependencies. Run these commands from the repository root.
 
 ```sh
 OFFLINE_DRILL=1 sh scripts/failover_smoke.sh
+OFFLINE_DRILL=1 sh scripts/restore_smoke.sh
 OFFLINE_DRILL=1 sh scripts/pitr_smoke.sh
 python -m pytest tests/test_managed_recovery.py
 ```

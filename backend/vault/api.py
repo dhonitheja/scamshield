@@ -18,7 +18,12 @@ log = logging.getLogger("uvicorn.error")
 def authorize(request: Request):
     header = request.headers.get("authorization", "")
     expected = os.environ.get("VAULT_ACCESS_TOKEN", "")
-    if len(expected) < 32 or not hmac.compare_digest(header.encode(), ("Bearer " + expected).encode()):
+    if (
+        len(request.headers.getlist("authorization")) != 1
+        or len(expected.strip()) < 32
+        or expected.lower().startswith("changeme")
+        or not hmac.compare_digest(header.encode(), ("Bearer " + expected).encode())
+    ):
         raise HTTPException(401, "Evidence credentials required")
     return os.environ["VAULT_OWNER"]
 

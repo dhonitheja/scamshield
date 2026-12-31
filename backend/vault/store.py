@@ -6,7 +6,26 @@ from psycopg import sql
 
 
 def connect():
-    return psycopg.connect(os.environ["VAULT_DATABASE_URL"], connect_timeout=3, options="-c statement_timeout=4000")
+    url = os.environ["VAULT_DATABASE_URL"]
+    if os.getenv("SCAMSHIELD_ENV") == "production":
+        try:
+            settings = psycopg.conninfo.conninfo_to_dict(url)
+            host = settings.get("host", "")
+            if (
+                not host
+                or host.startswith(("/", "@"))
+                or "," in host
+                or settings.get("service")
+                or settings.get("sslmode") != "verify-full"
+                or not settings.get("sslrootcert")
+            ):
+                raise ValueError
+        except (ValueError, psycopg.Error):
+            raise RuntimeError("Vault database requires verified TLS and a trusted CA") from None
+        return psycopg.connect(
+            url, sslmode="verify-full", gssencmode="disable", connect_timeout=3, options="-c statement_timeout=4000"
+        )
+    return psycopg.connect(url, connect_timeout=3, options="-c statement_timeout=4000")
 
 
 def initialize():

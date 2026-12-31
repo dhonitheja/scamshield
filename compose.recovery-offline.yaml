@@ -1,0 +1,6 @@
+# Use the installed dependencies with the current vault source in offline drills.
+services:
+  verifier:
+    image: scamshield-vault:local
+    volumes:
+      - ./backend/vault:/app/backend/vault:ro
