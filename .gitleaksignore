@@ -1,0 +1,2 @@
+# Public AWS KeySpec enum ECC_NIST_EDWARDS25519. Only this historical finding is excluded.
+5a63ed8453bd588fe2d2bbc80688d505545f709c:infra/vault-keys.yaml:generic-api-key:23
