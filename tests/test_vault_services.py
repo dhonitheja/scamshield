@@ -74,10 +74,17 @@ def test_seal_retry_and_offline(config, message, monkeypatch, tmp_path):
         db = conn.return_value.__enter__.return_value
         submit()
         sealed = db.execute.call_args.args[1][-1]
-        db.execute.return_value.fetchone.side_effect = [None, (sealed,), None, (b'{"events":[]}',)]
+        db.execute.return_value.fetchone.side_effect = [None, (sealed,), None, (sealed,)]
         submit()
-        with pytest.raises(ValueError, match="conflicting"):
-            submit()
+        changed = job.model_copy(deep=True)
+        start = changed.events[0].data
+        start.attestation = "fail" if start.attestation == "pass" else "pass"
+        with pytest.raises(worker.InvalidJob, match="conflicting"):
+            worker.process(changed.model_dump_json(), keys, trust, "test", 24)
+        for stored in (None, (b"{",), (b'{"events":[]}',)):
+            db.execute.return_value.fetchone.side_effect = [None, stored]
+            with pytest.raises(RuntimeError, match="Unverified existing"):
+                submit()
         invalid = crypto.parse(sealed)
         invalid["signatures"]["Ed25519"] = ""
         db.execute.return_value.fetchone.side_effect = [None, (json.dumps(invalid).encode(),)]
@@ -137,7 +144,7 @@ def test_restart_and_shutdown(config, message, monkeypatch):
     client.lindex.side_effect = [ref, ref, b"{}", ref, None, KeyboardInterrupt()]
     client.get.side_effect = [message, message, None]
     with (
-        patch.object(worker, "process", side_effect=[ConnectionError(), None, ValueError()]) as process,
+        patch.object(worker, "process", side_effect=[ConnectionError(), None, worker.InvalidJob()]) as process,
         patch.object(worker.time, "sleep"),
         pytest.raises(KeyboardInterrupt),
     ):
@@ -147,6 +154,42 @@ def test_restart_and_shutdown(config, message, monkeypatch):
     assert client.eval.call_args_list[0].args == (worker.ACK, 2, capture.QUEUE, ref, ref)
     assert client.eval.call_args_list[1].args == (worker.ACK, 1, capture.QUEUE, b"{}")
     assert client.eval.call_args_list[2].args == (worker.ACK, 1, capture.QUEUE, ref)
+
+
+@pytest.mark.parametrize("invalid", ["calendar", "overflow", "integer"])
+def test_invalid_input_never_reaches_signer(message, invalid):
+    job = json.loads(message)
+    if invalid == "calendar":
+        job["events"][0]["at"] = "2026-02-30T00:00:00.000+00:00"
+    elif invalid == "overflow":
+        job["events"][-1]["at"] = "9999-12-31T23:59:59.999+00:00"
+    else:
+        job["events"][-1]["data"]["turn"] = 2**60
+    with patch.object(worker.signer, "remote") as signer, pytest.raises(worker.InvalidJob):
+        worker.process(json.dumps(job), None, {}, "test", 24)
+    signer.assert_not_called()
+
+
+def test_storage_failure_preserves_pending_job(config, message, monkeypatch, caplog):
+    keys, reg = config
+    monkeypatch.setenv("VAULT_RETENTION_HOURS", "24")
+    monkeypatch.setenv("VAULT_OWNER", "test")
+    monkeypatch.setattr(worker, "load_keys", lambda *_: keys)
+    monkeypatch.setattr(worker, "Path", lambda _: reg)
+    client = MagicMock()
+    monkeypatch.setattr(worker.redis.Redis, "from_url", lambda *a, **k: client)
+    ref = capture.JOB_PREFIX.encode() + b"b" * 32
+    client.lindex.side_effect = [ref, KeyboardInterrupt()]
+    client.get.return_value = message.encode()
+    with (
+        patch.object(worker, "connect", side_effect=ValueError("private storage detail")),
+        patch.object(worker.time, "sleep") as retry,
+        pytest.raises(KeyboardInterrupt),
+    ):
+        worker.run()
+    retry.assert_called_once_with(1)
+    client.eval.assert_not_called()
+    assert "vault_unavailable" in caplog.text and "private storage detail" not in caplog.text
 
 
 def test_retention_role(monkeypatch):

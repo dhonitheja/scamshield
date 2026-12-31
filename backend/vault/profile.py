@@ -77,6 +77,8 @@ class Job(Strict):
         if self.count != len(self.events):
             raise ValueError("missing events")
         for index, event in enumerate(self.events, 1):
+            # Sequence establishes order even when the host clock is corrected.
+            datetime.fromisoformat(event.at)
             if event.seq != index or (event.data.kind == "start") != (index == 1):
                 raise ValueError("invalid sequence")
             closed = isinstance(event.data, Assessment) and event.data.state == "MESSAGE_CLOSED"

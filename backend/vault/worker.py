@@ -23,13 +23,22 @@ ACK = """if redis.call('LINDEX',KEYS[1],0)==ARGV[1] then
 end return 1"""
 
 
+class InvalidJob(ValueError):
+    """Only definitive input errors permit dropping an uncommitted queue entry."""
+
+
 def process(raw, keys, trust, owner, hours):
-    job = Job.model_validate(parse(raw)).check()
-    closed = datetime.fromisoformat(job.events[-1].at)
-    expires = closed + timedelta(hours=hours)
+    try:
+        job = Job.model_validate(parse(raw)).check()
+        # Reject numbers outside the canonical JSON range before signing.
+        rfc8785.dumps(job.model_dump())
+        closed = datetime.fromisoformat(job.events[-1].at)
+        expires = closed + timedelta(hours=hours)
+    except (ValueError, RecursionError, OverflowError):
+        raise InvalidJob("invalid evidence input") from None
     now = datetime.now(timezone.utc)
     if expires <= now or closed > now + timedelta(minutes=1):
-        raise ValueError("outside retention window")
+        raise InvalidJob("outside retention window")
     if keys is None:
         bundle = signer.remote(job, owner, trust)
     elif os.getenv("SCAMSHIELD_ENV") == "production" or any(e.get("pair") for e in trust.values()):
@@ -39,6 +48,8 @@ def process(raw, keys, trust, owner, hours):
     if not verify(bundle, trust, job.incident, owner)["verified"]:
         raise RuntimeError("signing key unavailable")
     with connect() as db:
+        if expires <= datetime.now(timezone.utc):
+            raise InvalidJob("outside retention window")
         row = db.execute(
             """INSERT INTO incidents(owner,incident,expires,body) VALUES (%s,%s,%s,%s)
         ON CONFLICT DO NOTHING RETURNING incident""",
@@ -48,11 +59,14 @@ def process(raw, keys, trust, owner, hours):
             existing = db.execute(
                 "SELECT body FROM incidents WHERE owner=%s AND incident=%s", (owner, job.incident)
             ).fetchone()
-            prior = parse(bytes(existing[0])) if existing else None
-            if not isinstance(prior, dict) or prior.get("events") != bundle["events"]:
-                raise ValueError("conflicting duplicate")
-            if not verify(prior, trust, job.incident, owner)["verified"]:
+            try:
+                prior = parse(bytes(existing[0])) if existing else None
+            except (ValueError, RecursionError):
+                raise RuntimeError("Unverified existing evidence") from None
+            if not isinstance(prior, dict) or not verify(prior, trust, job.incident, owner)["verified"]:
                 raise RuntimeError("Unverified existing evidence")
+            if prior["events"] != bundle["events"]:
+                raise InvalidJob("conflicting duplicate")
 
 
 def run():
@@ -90,7 +104,7 @@ def run():
             trust = trusted_registry(Path("/trust/registry.json").read_bytes())
             try:
                 process(raw, keys, trust, os.environ["VAULT_OWNER"], hours)
-            except (ValueError, RecursionError):
+            except InvalidJob:
                 log.error("event=vault_invalid_or_expired")
             if referenced:
                 client.eval(ACK, 2, QUEUE, entry, entry)

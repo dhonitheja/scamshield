@@ -123,6 +123,34 @@ def test_unclosed_and_saturated(monkeypatch):
     assert not r.buffer
 
 
+def test_busy_capture_recovers_expired_slots():
+    recorder = capture.Recorder()
+    for i in range(64):
+        recorder.add(str(i), "start", {"attestation": "unknown"})
+    expired = next(iter(recorder.buffer))
+    recorder.buffer[expired].expires = 0
+    recorder.add("replacement", "start", {"attestation": "unknown"})
+    assert len(recorder.buffer) == 64 and expired not in recorder.buffer
+
+
+@pytest.mark.parametrize(
+    "hours,url", [("0", "redis://queue"), ("721", "redis://queue"), ("bad", "redis://queue"), ("24", "")]
+)
+def test_invalid_capture_configuration_fails_before_activation(monkeypatch, hours, url):
+    monkeypatch.setenv("EVIDENCE_VAULT_ENABLED", "1")
+    monkeypatch.setenv("VAULT_CAPTURE_APPROVED", "1")
+    monkeypatch.setenv("VAULT_QUEUE_URL", url)
+    monkeypatch.setenv("VAULT_RETENTION_HOURS", hours)
+
+    async def scenario():
+        with pytest.raises(RuntimeError, match="queue"):
+            async with capture.lifespan():
+                pytest.fail("invalid capture became active")
+        assert capture._active is None
+
+    asyncio.run(scenario())
+
+
 def test_off_and_unavailable(monkeypatch):
     monkeypatch.setenv("VAULT_QUEUE_URL", "redis://127.0.0.1:1")
     monkeypatch.setenv("EVIDENCE_VAULT_ENABLED", "1")

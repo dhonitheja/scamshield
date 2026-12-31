@@ -48,6 +48,10 @@ class Recorder:
     def add(self, sid, kind, data):
         key = hashlib.sha256(sid.encode()).digest()
         if kind == "start":
+            # A busy delivery queue may never reach the idle cleanup timer.
+            if len(self.buffer) >= 64:
+                now_mono = time.monotonic()
+                self.buffer = {k: v for k, v in self.buffer.items() if v.expires > now_mono}
             if key in self.buffer:
                 return
             if len(self.buffer) >= 64:
@@ -85,13 +89,10 @@ class Recorder:
             del self.buffer[key]
             self.pending.put_nowait(dict(incident=rec.incident, count=len(rec.events), events=rec.events))
 
-    async def drain(self, url):
+    async def drain(self, queue: Redis, ttl: int):
         from .profile import Job
 
-        ttl = int(os.getenv("VAULT_RETENTION_HOURS", "24")) * 3600
-        if not 3600 <= ttl <= 720 * 3600:
-            raise ValueError("invalid queue retention")
-        async with Redis.from_url(url, socket_connect_timeout=1, socket_timeout=1) as client:
+        async with queue as client:
             while True:
                 try:
                     item = await asyncio.wait_for(self.pending.get(), 30)
@@ -154,12 +155,21 @@ def validate_queue(url):
 async def lifespan():
     global _active
     url = os.getenv("VAULT_QUEUE_URL")
-    if os.getenv("EVIDENCE_VAULT_ENABLED") != "1" or not url or os.getenv("VAULT_CAPTURE_APPROVED") != "1":
+    if os.getenv("EVIDENCE_VAULT_ENABLED") != "1" or os.getenv("VAULT_CAPTURE_APPROVED") != "1":
         yield
         return
+    if not url:
+        raise RuntimeError("Approved vault capture requires a queue")
     validate_queue(url)
+    try:
+        hours = int(os.getenv("VAULT_RETENTION_HOURS", "24"))
+        if not 1 <= hours <= 720:
+            raise ValueError
+        queue = Redis.from_url(url, socket_connect_timeout=1, socket_timeout=1)
+    except (ValueError, TypeError):
+        raise RuntimeError("Invalid vault queue or retention settings") from None
     recorder = Recorder()
-    task = asyncio.create_task(recorder.drain(url))
+    task = asyncio.create_task(recorder.drain(queue, hours * 3600))
     _active = recorder
     try:
         yield
