@@ -1,0 +1,88 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: One generation of single-Region ScamShield signing keys
+Parameters:
+  CustodianRoleArn:
+    Type: String
+    AllowedPattern: 'arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+'
+  SignerRoleArn:
+    Type: String
+    AllowedPattern: 'arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+'
+Rules:
+  SeparateRoles:
+    Assertions:
+      - Assert:
+          Fn::Not:
+            - Fn::Equals: [{Ref: CustodianRoleArn}, {Ref: SignerRoleArn}]
+        AssertDescription: Signing and key management require separate roles
+Resources:
+  Classical:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      KeySpec: ECC_NIST_EDWARDS25519
+      KeyUsage: SIGN_VERIFY
+      Origin: AWS_KMS
+      MultiRegion: false
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ManageLifecycle
+            Effect: Allow
+            Principal:
+              AWS: {Ref: CustodianRoleArn}
+            Action: ['kms:DescribeKey','kms:GetPublicKey','kms:GetKeyPolicy','kms:PutKeyPolicy','kms:DisableKey','kms:EnableKey','kms:ListResourceTags','kms:TagResource','kms:UntagResource']
+            Resource: '*'
+          - Sid: Inspect
+            Effect: Allow
+            Principal:
+              AWS: {Ref: SignerRoleArn}
+            Action: ['kms:DescribeKey','kms:GetPublicKey']
+            Resource: '*'
+          - Sid: Sign
+            Effect: Allow
+            Principal:
+              AWS: {Ref: SignerRoleArn}
+            Action: 'kms:Sign'
+            Resource: '*'
+            Condition:
+              StringEquals:
+                'kms:SigningAlgorithm': ED25519_SHA_512
+  PostQuantum:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      KeySpec: ML_DSA_65
+      KeyUsage: SIGN_VERIFY
+      Origin: AWS_KMS
+      MultiRegion: false
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ManageLifecycle
+            Effect: Allow
+            Principal:
+              AWS: {Ref: CustodianRoleArn}
+            Action: ['kms:DescribeKey','kms:GetPublicKey','kms:GetKeyPolicy','kms:PutKeyPolicy','kms:DisableKey','kms:EnableKey','kms:ListResourceTags','kms:TagResource','kms:UntagResource']
+            Resource: '*'
+          - Sid: Inspect
+            Effect: Allow
+            Principal:
+              AWS: {Ref: SignerRoleArn}
+            Action: ['kms:DescribeKey','kms:GetPublicKey']
+            Resource: '*'
+          - Sid: Sign
+            Effect: Allow
+            Principal:
+              AWS: {Ref: SignerRoleArn}
+            Action: 'kms:Sign'
+            Resource: '*'
+            Condition:
+              StringEquals:
+                'kms:SigningAlgorithm': ML_DSA_SHAKE_256
+Outputs:
+  Ed25519Arn:
+    Value: {Fn::GetAtt: [Classical, Arn]}
+  MlDsa65Arn:
+    Value: {Fn::GetAtt: [PostQuantum, Arn]}

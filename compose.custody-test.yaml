@@ -4,7 +4,7 @@ x-fixture: &fixture
   user: "10001:10001"
   security_opt: [no-new-privileges:true]
   environment:
-    SCAMSHIELD_ENV: production
+    SCAMSHIELD_ENV: development
     VAULT_OWNER: synthetic
     VAULT_SIGNER_SOCKET: /ipc/sign.sock
     VAULT_REGISTRY_SHA256: ${DRILL_PIN:-uninitialized}

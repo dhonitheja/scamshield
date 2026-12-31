@@ -7,7 +7,7 @@ import socket
 import stat
 from pathlib import Path
 
-from . import crypto, key_admin
+from . import crypto, key_admin, kms
 from .profile import Job
 
 log = logging.getLogger(__name__)
@@ -36,6 +36,26 @@ def key_ids(trust):
     return {entry["algorithm"]: kid for kid, entry in entries.items()}
 
 
+def check_keys(keys, trust):
+    if set(key_ids(trust).values()) != set(crypto.registry(keys)):
+        raise RuntimeError("Inactive signing material")
+    hardware = all(isinstance(key, kms.SigningHandle) for key in keys.values())
+    if os.getenv("SCAMSHIELD_ENV") == "production" and not hardware:
+        raise RuntimeError("Production signing requires KMS")
+    expected = "aws-kms" if hardware else None
+    if any(entry.get("custody") != expected for entry in key_admin.active(trust).values()):
+        raise RuntimeError("Signing provider mismatch")
+
+
+def load_signer():
+    provider = os.getenv("VAULT_SIGNING_PROVIDER", "local")
+    if provider == "aws-kms":
+        return kms.load()
+    if provider != "local" or os.getenv("SCAMSHIELD_ENV") == "production":
+        raise RuntimeError("Configure an approved signing provider")
+    return crypto.load_keys(Path("/keys"), Path("/run/keypass").read_bytes())
+
+
 def sign_request(request, keys, owner, path):
     if set(request) != {"owner", "job"} or request["owner"] != owner or not owner:
         raise ValueError("Invalid signing request")
@@ -43,13 +63,16 @@ def sign_request(request, keys, owner, path):
     if not os.getenv("VAULT_REGISTRY_SHA256"):
         raise RuntimeError("Missing signing registry pin")
     trust = crypto.trusted_registry(path.read_bytes())
-    if set(key_ids(trust).values()) != set(crypto.registry(keys)):
-        raise RuntimeError("Inactive signing material")
+    check_keys(keys, trust)
     return crypto.seal(job, keys, owner)["signatures"]
 
 
 def remote(job, owner, trust):
     try:
+        if os.getenv("SCAMSHIELD_ENV") == "production" and any(
+            entry.get("custody") != "aws-kms" for entry in key_admin.active(trust).values()
+        ):
+            raise RuntimeError("Production requires a KMS registry")
         events, manifest = crypto.prepare(job, key_ids(trust), owner)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             conn.settimeout(5)
@@ -70,11 +93,11 @@ def serve():
     path = Path(os.environ["VAULT_SIGNER_SOCKET"])
     owner = os.environ["VAULT_OWNER"]
     registry = Path("/trust/registry.json")
-    keys = crypto.load_keys(Path("/keys"), Path("/run/keypass").read_bytes())
-    if not owner.strip() or set(key_ids(crypto.trusted_registry(registry.read_bytes())).values()) != set(
-        crypto.registry(keys)
-    ):
+    if not owner.strip() or not os.getenv("VAULT_REGISTRY_SHA256"):
         raise RuntimeError("Signing configuration unavailable")
+    trust = crypto.trusted_registry(registry.read_bytes())
+    keys = load_signer()
+    check_keys(keys, trust)
     if path.exists() and stat.S_ISSOCK(path.lstat().st_mode):
         path.unlink()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:

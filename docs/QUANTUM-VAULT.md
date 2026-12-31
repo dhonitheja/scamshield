@@ -55,6 +55,8 @@ The verifier exits 0 for a verified bundle and 1 for a failed check. The benchma
 
 ## Before real capture
 
+Use the [hardware-backed signing deployment guide](VAULT-KMS.md) for production key provisioning, KMS role separation and the required cloud validation gates.
+
 See [independent evidence signing](VAULT-KEYS.md) for the isolated signer, key rotation, emergency revocation and offline recovery drill. Production workers refuse the legacy local-key mode.
 
 Keep this a synthetic pilot until the deployment has consent and retention policies, encrypted storage and backups, automatic purge, protected signing keys, audited key rotation and revocation, independently distributed trust roots, authenticated tenants and an independently retained checkpoint. Local keys and their password reside on the same machine. The local PostgreSQL and Redis configuration is for the isolated lab only.

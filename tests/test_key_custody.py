@@ -147,5 +147,8 @@ def test_emergency_stop_and_replacement(custody, tmp_path, monkeypatch):
     with pytest.raises(RuntimeError):
         worker.process(job.model_dump_json(), None, crypto.trusted_registry(reg.read_bytes()), "lab", 24)
     replacement = tmp_path / "replacement"
+    with pytest.raises(ValueError, match="software keys"):
+        key_admin.update("rotate", replacement, previous=reg, password=secrets.token_bytes(40))
+    monkeypatch.setenv("SCAMSHIELD_ENV", "development")
     key_admin.update("rotate", replacement, previous=reg, password=secrets.token_bytes(40))
     assert crypto.parse((replacement / "registry.json").read_bytes())[kid]["status"] == "revoked"

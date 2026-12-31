@@ -7,7 +7,7 @@ from pathlib import Path
 
 import rfc8785
 
-from . import crypto
+from . import crypto, kms
 
 
 def active(trust):
@@ -38,7 +38,7 @@ def validate(trust):
     return trust
 
 
-def update(action, output, *, previous=None, password=None, key_id=None):
+def update(action, output, *, previous=None, password=None, key_id=None, hardware=False):
     if action not in ("init", "rotate", "revoke") or (previous is None) != (action == "init"):
         raise ValueError("Invalid lifecycle transition")
     trust = {}
@@ -52,13 +52,24 @@ def update(action, output, *, previous=None, password=None, key_id=None):
         for entry in trust.values():
             if entry["pair"] == trust[key_id]["pair"]:
                 entry["status"] = "revoked"
+    elif hardware:
+        if password is not None:
+            raise ValueError("KMS never accepts a key password")
+        new = crypto.registry(kms.load())
+        if set(new).intersection(trust):
+            raise ValueError("Rotation requires two unused keys")
+        for entry in new.values():
+            entry["custody"] = "aws-kms"
+    elif os.getenv("SCAMSHIELD_ENV") == "production" or any(e.get("custody") for e in trust.values()):
+        raise ValueError("Cannot provision software keys for managed signing")
     elif not password or len(password) < 32:
         raise ValueError("Provision a strong passphrase of at least 32 bytes")
     output.mkdir(mode=0o700, exist_ok=False)
     if action != "revoke":
         for entry in active(trust).values():
             entry["status"] = "retired"
-        new = crypto.provision(output / "keys", password)
+        if not hardware:
+            new = crypto.provision(output / "keys", password)
         pair = next(k for k, v in new.items() if v["algorithm"] == "Ed25519")
         for entry in new.values():
             entry["pair"] = pair
@@ -87,15 +98,19 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--previous", type=Path)
     parser.add_argument("--password-file", type=Path)
+    parser.add_argument("--kms", action="store_true", help="Register two existing AWS KMS public keys")
     parser.add_argument("--key-id")
     args = parser.parse_args()
-    if (args.action == "revoke") != bool(args.key_id) or (args.action != "revoke") != bool(args.password_file):
-        parser.error("Use a password file for init or rotate, and a key ID for revoke")
+    if (args.action == "revoke") != bool(args.key_id) or sum(
+        (bool(args.password_file), args.kms, bool(args.key_id))
+    ) != 1:
+        parser.error("Use --kms or --password-file for init/rotate, and --key-id for revoke")
     os.umask(0o077)
     try:
         pin = update(
             args.action,
             args.output,
+            hardware=args.kms,
             previous=args.previous,
             key_id=args.key_id,
             password=args.password_file.read_bytes() if args.password_file else None,

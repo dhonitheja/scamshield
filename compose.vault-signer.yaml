@@ -9,7 +9,8 @@ services:
     security_opt: [no-new-privileges:true]
     command: ["python", "-m", "backend.vault.signer"]
     environment:
-      SCAMSHIELD_ENV: production
+      SCAMSHIELD_ENV: development
+      VAULT_SIGNING_PROVIDER: local
       VAULT_SIGNER_SOCKET: /ipc/sign.sock
       VAULT_OWNER: ${VAULT_OWNER:?set vault owner}
       VAULT_REGISTRY_SHA256: ${VAULT_REGISTRY_SHA256:?supply independent pin}
@@ -21,7 +22,7 @@ services:
   worker:
     user: "10001:10001"
     environment:
-      SCAMSHIELD_ENV: production
+      SCAMSHIELD_ENV: development
       VAULT_OWNER: ${VAULT_OWNER:?set vault owner}
       VAULT_SIGNER_SOCKET: /ipc/sign.sock
       VAULT_REGISTRY_SHA256: ${VAULT_REGISTRY_SHA256:?supply independent pin}

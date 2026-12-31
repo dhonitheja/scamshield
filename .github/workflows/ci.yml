@@ -83,6 +83,19 @@ jobs:
         run: |
           docker build -f backend/vault/Dockerfile -t scamshield-vault:local .
           sh scripts/custody_smoke.sh
+      - name: Build KMS signer and confirm production refuses missing KMS configuration
+        timeout-minutes: 5
+        run: |
+          docker build -f backend/vault/Dockerfile.kms -t scamshield-kms:ci .
+          docker run --rm --network none -e SCAMSHIELD_ENV=production scamshield-kms:ci python -c '
+          import boto3
+          from backend.vault.signer import load_signer
+          try:
+              load_signer()
+          except RuntimeError:
+              print("PASS production signing refused software fallback")
+          else:
+              raise AssertionError("Unexpected fallback")'
       - name: Test Guardian Whisper across two isolated workers
         timeout-minutes: 5
         run: docker compose -f compose.media-test.yaml run --build --rm -T check

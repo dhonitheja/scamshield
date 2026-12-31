@@ -1,0 +1,32 @@
+# Standalone signer. Share only the socket and public registry with the vault deployment.
+services:
+  signer:
+    build:
+      context: .
+      dockerfile: backend/vault/Dockerfile.kms
+    user: "10002:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      SCAMSHIELD_ENV: production
+      VAULT_SIGNING_PROVIDER: aws-kms
+      VAULT_SIGNER_SOCKET: /ipc/sign.sock
+      VAULT_OWNER: ${VAULT_OWNER:?set vault owner}
+      VAULT_REGISTRY_SHA256: ${VAULT_REGISTRY_SHA256:?supply independent pin}
+      VAULT_ED25519_ARN: ${VAULT_ED25519_ARN:?set Ed25519 key ARN}
+      VAULT_MLDSA65_ARN: ${VAULT_MLDSA65_ARN:?set ML-DSA-65 key ARN}
+      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_ROLE_ARN: ${VAULT_SIGNER_ROLE_ARN:?supply signing role}
+      AWS_WEB_IDENTITY_TOKEN_FILE: /identity/token
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:?set region}
+      AWS_STS_REGIONAL_ENDPOINTS: regional
+    volumes:
+      - ${VAULT_IDENTITY_DIR:?supply projected identity directory}:/identity:ro
+      - ${VAULT_PUBLIC_DIR:?supply public registry directory}:/trust:ro
+      - ${VAULT_IPC_DIR:?supply socket directory}:/ipc
+    networks: [kms]
+networks:
+  kms:
+    external: true
+    name: ${VAULT_KMS_NETWORK:?supply private KMS and STS network}

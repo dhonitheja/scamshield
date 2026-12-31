@@ -1,0 +1,8 @@
+FROM python:3.13-slim
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+COPY constraints.txt ./
+RUN pip install --no-cache-dir -c constraints.txt boto3 cryptography pydantic rfc8785==0.1.4
+COPY backend/vault ./backend/vault
+USER 10002:10001
+CMD ["python","-m","backend.vault.signer"]

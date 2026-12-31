@@ -1,0 +1,19 @@
+# Apply to the vault worker and reader only. Run the signer as a separate project.
+services:
+  worker:
+    user: "10001:10001"
+    environment:
+      SCAMSHIELD_ENV: production
+      VAULT_OWNER: ${VAULT_OWNER:?set vault owner}
+      VAULT_SIGNER_SOCKET: /ipc/sign.sock
+      VAULT_REGISTRY_SHA256: ${VAULT_REGISTRY_SHA256:?supply independent pin}
+    volumes: !override
+      - ${VAULT_IPC_DIR:?supply dedicated socket directory}:/ipc:ro
+      - ${VAULT_PUBLIC_DIR:?supply public registry directory}:/trust:ro
+  reader:
+    environment:
+      SCAMSHIELD_ENV: production
+      VAULT_OWNER: ${VAULT_OWNER:?set vault owner}
+      VAULT_REGISTRY_SHA256: ${VAULT_REGISTRY_SHA256:?supply independent pin}
+    volumes: !override
+      - ${VAULT_PUBLIC_DIR:?supply public registry directory}:/trust:ro

@@ -1,5 +1,7 @@
 # Independent evidence signing
 
+Production signers require the [AWS KMS provider](VAULT-KMS.md). The encrypted file workflow below is for the isolated software lab. Production workers reject software-only active registries.
+
 ## Trust boundary
 
 One Linux signer serves one household. The worker sends a validated evidence job through a private Unix socket. The signer checks the owner, event schema, sequence, closure and active registry, builds the manifest and signs with Ed25519 and ML-DSA-65. The worker reconstructs that manifest and verifies both signatures before storage. A signer failure leaves the job queued until retry or retention expiry. Keep the socket out of every other service, including the reader. A compromised worker could submit fabricated but validly formatted jobs. Signatures establish integrity and signing origin, not truth of the underlying call.
