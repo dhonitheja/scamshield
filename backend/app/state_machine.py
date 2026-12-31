@@ -161,13 +161,16 @@ class CallStateMachine:
             mapped = mapped.decode()
         return bool(raw and mapped == call_sid and json.loads(raw)["state"] == CallState.APPROVED_TRANSFER)
 
-    async def _update(self, call_sid, transition, *, create=False):
+    async def _update(self, call_sid, transition, *, create=False, guards=()):
         key, token_key = self._keys(call_sid)
         for _ in range(MAX_WATCH_RETRIES):
             async with self.redis.pipeline(transaction=True) as pipe:
                 try:
-                    await pipe.watch(key, token_key)
-                    raw, digest = await pipe.mget(key, token_key)
+                    watched = [name for name, _ in guards]
+                    await pipe.watch(key, token_key, *watched)
+                    raw, digest, *observed = await pipe.mget(key, token_key, *watched)
+                    if observed != [expected for _, expected in guards]:
+                        raise ValueError("Media authorization changed")
                     if raw is None and not create:
                         raise KeyError("Unknown call SID")
                     snapshot = CallSnapshot(**json.loads(raw)) if raw else CallSnapshot()
@@ -454,7 +457,7 @@ class CallStateMachine:
 
         return await self._update(call_sid, revert)
 
-    async def escalate(self, call_sid: str) -> CallSnapshot:
+    async def escalate(self, call_sid: str, *, media_exit: tuple[str, str, bytes] | None = None) -> CallSnapshot:
         """The senior pressed 9 on a bridged call: the call becomes CONTAINMENT, permanently (peak 70).
         Valid only while bridged, so a repeated 9 or a stray request is refused (ValueError)."""
 
@@ -465,9 +468,15 @@ class CallStateMachine:
             s.current_risk = max(s.current_risk, 70)
             s.state = CallState.CONTAINMENT
             pipe.delete(key)
+            if media_exit is not None:
+                # Conference teardown can remove the room before Dial.action runs.
+                pipe.set(f"{media_exit[0]}:exit:{call_sid}", "1", ex=60)
             return s
 
-        return await self._update(call_sid, change)
+        if media_exit is None:
+            return await self._update(call_sid, change)
+        room_key, lease_key, owner = media_exit
+        return await self._update(call_sid, change, guards=((room_key, call_sid.encode()), (lease_key, owner)))
 
     async def claim_alert(self, call_sid: str, band: str) -> bool:
         """Reserve at most one Review and one Urgent notification per call."""

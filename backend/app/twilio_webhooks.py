@@ -373,22 +373,20 @@ async def senior_digit(machine, sid, digits):
     return await contain_bridged(machine, sid, by="senior")
 
 
-async def contain_bridged(machine, sid, *, by, media_room=None):
+async def contain_bridged(machine, sid, *, by, media_exit=None, close_phone=None):
     """Pull a bridged caller back to the relay in permanent containment, dropping the senior. `by` is "senior"
     (keypad 9) or "caregiver" (dashboard Contain, fallback B). False when the call is not bridged."""
-    if media_room is not None and by != "senior":
+    if media_exit is not None and by != "senior":
         raise ValueError("Only the senior media stream can request a conference exit")
     try:
-        snapshot = await machine.escalate(sid)
+        snapshot = await machine.escalate(sid, media_exit=media_exit)
     except (KeyError, ValueError):
         return False  # not bridged, unknown, or already escalated: a repeated 9 does nothing
-    if media_room is not None:
-        # Conference-end may remove the room mapping before Dial.action runs.
-        # Keep a separate, short-lived call-bound authorization for the handoff.
-        await machine.redis.set(f"{ROOM_PREFIX}{media_room}:exit:{sid}", "1", ex=60)
+    if close_phone is not None:
+        await close_phone()
     with suppress(RedisError):
         await publish_call(machine, sid, snapshot)
-    if media_room is not None:
+    if media_exit is not None:
         log.info("event=containment_requested call_ref=%s by=senior", call_ref(sid))
         record(sid, "action", actor=by, action="contain", outcome="authorized")
         return True

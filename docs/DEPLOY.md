@@ -129,6 +129,8 @@ Redis now handles live audio via Pub/Sub. Use a dedicated Redis instance with re
 
 Forward signed POST requests to `/twilio/conference-exit` and WebSocket upgrades to `/ws/senior-media` without changing the path or query. Disable proxy access logs and request capture. See [ADR-027](design/adrs/ADR-027-whisper-bridge.md) for flags and consent requirements.
 
+When the senior presses 9, the relay stops forwarding audio. The worker checks the room assignment and phone lease in the same Redis transaction that locks the call in containment and grants a single-use exit callback for 60 seconds. The worker then closes the phone socket. A replaced worker or reassigned room cannot grant the callback. A missing or expired grant causes the callback to hang up. Verify the caller's actual response during an authorized pilot. The callback can arrive before the dashboard update, so correlate events by call reference instead of assuming a fixed log order.
+
 On 9, check for `senior_keypad_received`, `containment_requested`, `containment_callback`, `containment_relay_attached` and `containment_opening_sent`. Confirm the senior disconnected before cleanup and the caller heard the neutral response. A risk lock alone cannot verify this. If either check fails, stop new trial calls, end or drain existing calls, disable both bridge flags, recreate the backend and verify direct transfer in staging before resuming service.
 
 ## Simplest setup: one VM

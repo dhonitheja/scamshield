@@ -263,12 +263,18 @@ async def relay(ws: WebSocket):
                     return
             log.info("event=media_connected role=%s", role)
             if await forward(ws, stream, machine, room, role, caller, owner, sub):
-                await disconnect(ws)
+                # Audio forwarding has stopped. Commit the handoff before closing
+                # the phone stream can trigger the conference exit callback.
                 async with asyncio.timeout(IO_SECONDS):
-                    if await redis.get(key) == owner and await caller_for(machine, room) == caller:
-                        log.info("event=senior_keypad_received")
-                        if await hooks.contain_bridged(machine, caller, by="senior", media_room=room):
-                            notify = caller
+                    log.info("event=senior_keypad_received")
+                    if await hooks.contain_bridged(
+                        machine,
+                        caller,
+                        by="senior",
+                        media_exit=(hooks.ROOM_PREFIX + room, key, owner),
+                        close_phone=lambda: disconnect(ws),
+                    ):
+                        notify = caller
     except (
         WebSocketDisconnect,
         TimeoutError,

@@ -411,12 +411,42 @@ def media_start(env, room, role, sid):
     }
 
 
+@pytest.mark.parametrize("stale", ["room", "lease"])
+def test_stale_media_cannot_commit_exit(env, stale):
+    env["transfer"]()
+    room = room_of(env)
+    room_key = hooks.ROOM_PREFIX + room
+    lease = bridge.senior_media.lease_key(room, "phone")
+    machine = env["machine"]
+
+    async def check():
+        await machine.redis.set(lease, b"replacement" if stale == "lease" else b"owner")
+        if stale == "room":
+            await machine.redis.set(room_key, SENIOR)
+        with pytest.raises(ValueError, match="authorization changed"):
+            await machine.escalate(CALLER, media_exit=(room_key, lease, b"owner"))
+        assert not await machine.redis.exists(f"{room_key}:exit:{CALLER}")
+
+    env["call"](check)
+    assert env["state"]() == CallState.APPROVED_TRANSFER
+
+
 def test_only_senior_media_can_trigger_containment(env, monkeypatch):
     monkeypatch.setenv("SENIOR_MEDIA_BRIDGE", "1")
     env["transfer"]()
     room = room_of(env)
     path = bridge.senior_media.PATH
     headers = sign(bridge.senior_media.url())
+    disconnect = bridge.senior_media.disconnect
+    at_close = []
+
+    async def observe_disconnect(ws):
+        machine = env["machine"]
+        ttl = await machine.redis.ttl(f"{hooks.ROOM_PREFIX}{room}:exit:{CALLER}")
+        at_close.append((ttl, (await machine.snapshot(CALLER)).state))
+        await disconnect(ws)
+
+    monkeypatch.setattr(bridge.senior_media, "disconnect", observe_disconnect)
     with env["client"].websocket_connect("/ws/whisper", headers=sign(WS)) as coach:
         setup(coach, room)
         coach.send_json({"type": "dtmf", "digit": "9"})
@@ -434,6 +464,7 @@ def test_only_senior_media_can_trigger_containment(env, monkeypatch):
         assert env["state"]() == CallState.APPROVED_TRANSFER
         phone.send_json({"event": "dtmf", "streamSid": "MZphone", "dtmf": {"digit": "9"}})
         assert phone.receive()["type"] == "websocket.close"
+        assert 0 < at_close[0][0] <= 60 and at_close[0][1] == CallState.CONTAINMENT
         assert peer.receive()["type"] == "websocket.close"
         assert env["state"]() == CallState.CONTAINMENT
         assert env["update"].call_count == 1  # no racing REST redirect
