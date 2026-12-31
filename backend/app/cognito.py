@@ -132,15 +132,25 @@ async def read(redis, request, cookie, consume=False):
 
 
 async def member(token):
+    async with asyncio.timeout(10):
+        await check_membership(token)
+
+
+async def check_membership(token):
     user = await aws("get_user", AccessToken=token)
     params = dict(UserPoolId=os.environ["COGNITO_POOL_ID"], Username=user["Username"])
+    seen = set()
     while True:
         result = await aws("admin_list_groups_for_user", **params)
         if any(g["GroupName"] == os.environ["HOUSEHOLD_ID"] + "-caregivers" for g in result["Groups"]):
             return
         if not result.get("NextToken"):
             raise denied()
-        params["NextToken"] = result["NextToken"]
+        cursor = result["NextToken"]
+        if cursor in seen:
+            raise HTTPException(503, "Identity service unavailable")
+        seen.add(cursor)
+        params["NextToken"] = cursor
 
 
 async def login_limit(redis, username):
@@ -184,6 +194,13 @@ async def authorize(request):
         raise HTTPException(503, "Session unavailable") from None
 
 
+def credential_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise denied()
+    return fields
+
+
 async def credentials(request):
     # Do not put passwords or OTPs in validation errors.
     try:
@@ -197,7 +214,7 @@ async def credentials(request):
             if len(body) + len(chunk) > 4096:
                 raise denied()
             body.extend(chunk)
-        data = json.loads(body)
+        data = json.loads(body, object_pairs_hook=credential_fields)
         if not isinstance(data, dict) or not all(isinstance(v, str) and v for v in data.values()):
             raise denied()
         return data
@@ -205,22 +222,38 @@ async def credentials(request):
         raise denied() from None
 
 
+async def logout(redis, request):
+    status = 200
+    try:
+        if redis is None:
+            raise HTTPException(503)
+        _, token, _ = await read(redis, request, COOKIE, consume=True)
+        await aws("global_sign_out", AccessToken=token)
+    except HTTPException as exc:
+        status = exc.status_code
+    except Exception:
+        status = 503
+    try:
+        await discard_cookie(redis, request, CHALLENGE)
+    except Exception:
+        status = 503
+    body = {"step": "signed-out"} if status == 200 else {"detail": "Sign-out could not be confirmed"}
+    response = JSONResponse(body, status_code=status, headers={"Cache-Control": "no-store"})
+    for name in (COOKIE, CHALLENGE):
+        response.delete_cookie(name, secure=True, httponly=True, samesite="strict", path="/")
+    return response
+
+
 @router.post("/{action}")
 async def session(action: str, request: Request):
     boundary(request)
     redis = state_machine.shared_redis
+    if action == "logout":
+        return await logout(redis, request)
     if redis is None:
         raise HTTPException(503, "Session unavailable")
     client = os.environ["COGNITO_CLIENT_ID"]
     try:
-        if action == "logout":
-            await discard_cookie(redis, request, CHALLENGE)
-            _, token, _ = await read(redis, request, COOKIE, consume=True)
-            await aws("global_sign_out", AccessToken=token)
-            response = JSONResponse({"step": "signed-out"}, headers={"Cache-Control": "no-store"})
-            for name in (COOKIE, CHALLENGE):
-                response.delete_cookie(name, secure=True, httponly=True, samesite="strict", path="/")
-            return response
         data = await credentials(request)
         if action == "login" and set(data) == {"username", "password"}:
             username = data["username"]

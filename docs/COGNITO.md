@@ -16,6 +16,10 @@ The gateway checks the client and requires an explicit SOFTWARE_TOKEN_MFA challe
 
 Each protected request checks Cognito GetUser and current group membership. The stream closes within a 15-second authorization interval under normal operation. Reconnect requires fresh authorization. Sign out consumes the Redis session before GlobalSignOut, which affects the user across devices. A provider outage can prevent global revocation. If sign-out is unconfirmed, remove group membership, issue an administrator global sign-out and confirm denial on every device before restoring access. A Redis outage can also prevent local deletion. Keep ingress closed during recovery.
 
+After a valid same-origin sign-out request reaches the gateway, it expires both browser cookies even when a session has expired or a dependency is unavailable. A 401 or 503 means the gateway could not confirm sign-out. Clearing browser cookies alone cannot invalidate a copied session during a Redis outage. Follow the recovery procedure above. Requests rejected at the origin boundary cannot clear cookies.
+
+Duplicate login or MFA fields are rejected. Membership checks have a ten-second deadline. A repeated pagination token or timeout denies the current request without treating a temporary provider failure as proof of lost membership.
+
 ## Offline checks
 
 Install the constrained development dependencies. Run `python -m pytest tests/test_cognito.py`. Run `npm test` in dashboard with the build switch unset. Build there with `NEXT_PUBLIC_COGNITO_ENABLED=1`, default localhost backend and telemetry disabled. From the repository root run `python -m pytest tests/cognito_proxy_drill.py` with loopback ports 8000 and 34187 free. The drill uses a synthetic HTTP client behind a simulated TLS boundary, real Next.js and FastAPI, fake Redis and stubbed AWS SDK responses. It manually forwards Secure cookies on loopback. Never run it against a deployed target.

@@ -64,7 +64,7 @@ def configured(stub, pool=POOL):
     )
 
 
-def login(client, stub):
+def start_challenge(client, stub):
     configured(stub)
     stub.add_response(
         "initiate_auth",
@@ -77,8 +77,13 @@ def login(client, stub):
     )
     r = client.post("/api/session/login", json=LOGIN)
     assert r.json() == {"step": "mfa"}
-    assert client.get("/api/operations").status_code == 401
     return client.cookies[cognito.CHALLENGE]
+
+
+def login(client, stub):
+    challenge = start_challenge(client, stub)
+    assert client.get("/api/operations").status_code == 401
+    return challenge
 
 
 def test_replaced_challenge_is_consumed(gateway):
@@ -150,6 +155,55 @@ def test_fail_closed(gateway, reason):
         assert client.get("/api/operations").status_code == (503 if reason == "offline" else 401)
     if reason != "offline":
         assert client.get("/api/operations").status_code == 401
+
+
+@pytest.mark.parametrize("failure", ["redis", "provider", "expired"])
+def test_logout_clears_browser_even_when_revocation_unconfirmed(gateway, monkeypatch, failure):
+    client, stub = gateway
+    value = authenticate(client, stub)
+    pending = start_challenge(client, stub)
+    if failure == "redis":
+        monkeypatch.setattr(state_machine, "shared_redis", None)
+    elif failure == "provider":
+        stub.add_client_error("global_sign_out", "InternalErrorException")
+    else:
+        client.cookies.delete(cognito.COOKIE)
+    response = client.post("/api/session/logout")
+    assert response.status_code == (401 if failure == "expired" else 503)
+    assert response.headers["cache-control"] == "no-store"
+    assert cognito.COOKIE not in client.cookies and cognito.CHALLENGE not in client.cookies
+    assert len(response.headers.get_list("set-cookie")) == 2
+    if failure != "redis":
+        assert (
+            client.post(
+                "/api/session/mfa", headers={"Cookie": cognito.CHALLENGE + "=" + pending}, json=CODE
+            ).status_code
+            == 401
+        )
+    if failure == "provider":
+        assert client.get("/api/operations", headers={"Cookie": cognito.COOKIE + "=" + value}).status_code == 401
+
+
+def test_membership_cursor_loop_denies_access_without_revoking_session(gateway):
+    client, stub = gateway
+    authenticate(client, stub)
+    stub.add_response("get_user", {"Username": "fixture", "UserAttributes": []})
+    for _ in range(2):
+        stub.add_response("admin_list_groups_for_user", {"Groups": [], "NextToken": "repeated"})
+    assert client.get("/api/operations").status_code == 503
+    membership(stub)
+    assert client.get("/api/operations").status_code == 200
+
+
+def test_duplicate_credentials_are_rejected_before_provider(gateway):
+    client, _ = gateway
+    result = client.post(
+        "/api/session/login",
+        headers={"Content-Type": "application/json"},
+        content=b'{"username":"first","username":"second","password":"fixture"}',
+    )
+    assert result.status_code == 401
+    assert "fixture" not in result.text
 
 
 def test_no_password_only_or_bad_otp(gateway):

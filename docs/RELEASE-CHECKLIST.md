@@ -11,7 +11,8 @@ Tick each box in order. Steps marked 💲 spend money or contact real phones, so
 
 ## Production checks still requiring external evidence
 
-- [ ] Run the updated CI workflow on GitHub. Confirm all action revisions resolve, all seven jobs pass and no Node.js 20 annotations remain. The local policy test checks commit pinning and rejects the retired revisions. It cannot read GitHub runner annotations.
+- [x] Verified the Node.js 24 migration in [run 52924452034](https://github.com/dhonitheja/scamshield/actions/runs/52924452034). All seven jobs passed without Node.js 20 annotations.
+- [ ] Verify all checks on the exact release commit. Earlier successful runs do not cover subsequent changes.
 - [ ] Repeat dependency, image and history scans against the release commit. Obtain independent security review and resolve release-blocking findings. See [security review](SECURITY-REVIEW.md).
 - [ ] In [isolated staging](STAGING-VALIDATION.md), verify Cognito MFA, household membership, session revocation and open stream expiry against the real identity provider.
 - [ ] Validate private network and certificate controls, KMS key permissions, signer audit events and denial after revocation. See [vault custody](VAULT-KMS.md).

@@ -53,6 +53,18 @@ def validate_startup():
         raise RuntimeError("Configure a separate operations probe secret")
     mode = os.getenv("SCAMSHIELD_ENV", "development")
     if mode == "production":
+        for name in (
+            "WHISPER_BRIDGE",
+            "SENIOR_MEDIA_BRIDGE",
+            "SENIOR_TRANSFER_SMS",
+            "COACH_SPIKE",
+            "SANDBOX_ENABLED",
+            "LOOKUP_ENABLED",
+            "EVIDENCE_VAULT_ENABLED",
+            "VAULT_CAPTURE_APPROVED",
+        ):
+            if os.getenv(name, "0") not in ("0", "1"):
+                raise RuntimeError(f"{name} must be 0 or 1")
         for name in ("REQUIRE_DASHBOARD_MFA", "REQUIRE_TRANSFER_BUDGET"):
             if os.getenv(name) != "1":
                 raise RuntimeError(f"Production requires {name}")
@@ -156,7 +168,7 @@ def validate_startup():
     for name in ("TWILIO_PHONE_NUMBER", "CAREGIVER_PHONE_NUMBER", "SENIOR_PHONE_NUMBER"):
         number = os.getenv(name, "")
         if (
-            not re.fullmatch(r"\+[1-9]\d{6,14}", number)
+            not re.fullmatch(r"\+[1-9][0-9]{6,14}", number)
             or re.fullmatch(r"\+1\d{3}55501\d\d", number)
             or number in phones
         ):

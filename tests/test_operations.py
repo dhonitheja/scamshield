@@ -251,6 +251,51 @@ def test_release_rejects_ambiguous_or_oversized_probe(environment, prefix):
         assert alarms["probe"] and not safe
 
 
+@pytest.mark.parametrize("issue", ["second", "public", "host", "protocol", "missing"])
+def test_preflight_rejects_unsafe_release_before_recreation(monkeypatch, issue):
+    stack = release.Stack("fixture", ["compose.yaml"])
+    services = {name: {"ports": [{"target": port, "host_ip": "127.0.0.1"}]} for name, port in release.PORTS.items()}
+    dashboard = services["dashboard"]
+    if issue == "second":
+        dashboard["ports"].append({"target": 3000, "host_ip": "0.0.0.0"})
+    elif issue == "public":
+        dashboard["ports"][0].pop("host_ip")
+    elif issue == "host":
+        dashboard["network_mode"] = "host"
+    elif issue == "protocol":
+        dashboard["ports"][0]["protocol"] = "udp"
+    else:
+        dashboard.pop("ports")
+    command = Mock(return_value=json.dumps({"services": services}))
+    monkeypatch.setattr(release, "command", command)
+    with pytest.raises(RuntimeError, match="Unsafe release"):
+        stack.apply(dict.fromkeys(release.SERVICES, "fixture"))
+    command.assert_called_once()
+    assert "config" in command.call_args.args
+
+
+@pytest.mark.parametrize("issue", ["extra", "second", "public", "invalid", "absent"])
+def test_runtime_rejects_unexpected_port_bindings(environment, monkeypatch, issue):
+    stack = release.Stack("fixture", ["compose.yaml"])
+    monkeypatch.setattr(stack, "container", lambda name: name)
+    ports = {"3000/tcp": [{"HostIp": "127.0.0.1", "HostPort": "3010"}]}
+    if issue == "extra":
+        ports["9000/tcp"] = [{"HostIp": "::", "HostPort": "9000"}]
+    elif issue == "second":
+        ports["3000/tcp"].append({"HostIp": "0.0.0.0", "HostPort": "3011"})
+    elif issue == "public":
+        ports["3000/tcp"][0]["HostIp"] = "0.0.0.0"
+    elif issue == "invalid":
+        ports["3000/tcp"][0]["HostPort"] = "65536"
+    else:
+        ports.clear()
+    backend = {"8000/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8111"}], "9001/tcp": None}
+    monkeypatch.setattr(release, "command", Mock(side_effect=[json.dumps(backend), json.dumps(ports)]))
+    with pytest.raises(RuntimeError):
+        stack.ports()
+    assert ops.endpoint("OPS_BACKEND") == "http://127.0.0.1:8000"
+
+
 @pytest.mark.parametrize("case", ["accepted", "unsafe", "failed", "interrupted"])
 def test_release_paths(environment, monkeypatch, case):
     monkeypatch.setattr(release, "validate", lambda images: None)

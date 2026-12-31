@@ -77,6 +77,11 @@ def test_next_proxy(request, monkeypatch):
                 stub.add_response("global_sign_out", {}, {"AccessToken": TOKEN})
                 assert browser.post("/api/session/logout").status_code == 200
                 assert browser.get("/api/operations").status_code == 401
+                expired = browser.post("/api/session/logout")
+                assert expired.status_code == 401
+                deleted = expired.headers.get_list("set-cookie")
+                for cookie in (cognito.COOKIE, cognito.CHALLENGE):
+                    assert any(line.startswith(cookie + "=") and "max-age=0" in line.lower() for line in deleted)
         finally:
             node.terminate()
             node.wait(timeout=10)

@@ -15,6 +15,7 @@ import httpx
 from scripts import operations as ops
 
 SERVICES = ("backend", "dashboard")
+PORTS = {"backend": 8000, "dashboard": 3000}
 ID = re.compile(r"sha256:[0-9a-f]{64}")
 
 
@@ -41,23 +42,52 @@ class Stack:
     def compose(self, *args):
         return command(*self.args, *args)
 
+    def container(self, service):
+        container = self.compose("ps", "-q", service)
+        if not re.fullmatch("[0-9a-f]{12,64}", container):
+            raise RuntimeError("Expected one running container per service")
+        return container
+
     def pair(self):
         images = {}
         for service in SERVICES:
-            container = self.compose("ps", "-q", service)
-            if not re.fullmatch("[0-9a-f]{12,64}", container):
-                raise RuntimeError("Expected one running container per service")
+            container = self.container(service)
             images[service] = command("inspect", "--format", "{{.Image}}", container)
         return images
 
+    def preflight(self):
+        # Never log resolved Compose output. Skip loading the services' secret files.
+        services = json.loads(self.compose("config", "--no-env-resolution", "--format", "json"))["services"]
+        for name, target in PORTS.items():
+            spec = services[name]
+            ports = spec.get("ports", [])
+            if (
+                spec.get("network_mode")
+                or len(ports) != 1
+                or ports[0].get("host_ip") != "127.0.0.1"
+                or ports[0].get("target") != target
+                or ports[0].get("protocol", "tcp") != "tcp"
+            ):
+                raise RuntimeError("Unsafe release network configuration")
+
     def ports(self):
-        for service, port in zip(SERVICES, ("8000", "3000"), strict=True):
-            address = self.compose("port", service, port)
-            if not re.fullmatch(r"127\.0\.0\.1:[0-9]+", address):
+        origins = {}
+        for service, port in PORTS.items():
+            mappings = json.loads(
+                command("inspect", "--format", "{{json .NetworkSettings.Ports}}", self.container(service))
+            )
+            published = {k: v for k, v in mappings.items() if v}
+            bindings = published.get(f"{port}/tcp", [])
+            if len(published) != 1 or len(bindings) != 1 or bindings[0].get("HostIp") != "127.0.0.1":
                 raise RuntimeError("Expected private loopback binding")
-            os.environ["OPS_" + service.upper()] = "http://" + address
+            host_port = bindings[0].get("HostPort", "")
+            if not re.fullmatch("[1-9][0-9]{0,4}", host_port) or int(host_port) > 65535:
+                raise RuntimeError("Invalid release port")
+            origins["OPS_" + service.upper()] = "http://127.0.0.1:" + host_port
+        os.environ.update(origins)
 
     def apply(self, images):
+        self.preflight()
         overlay = json.dumps({"services": {k: {"image": v} for k, v in images.items()}})
         command(
             *self.args,
@@ -80,10 +110,10 @@ class Stack:
     def check(self, images, client, samples):
         if self.pair() != images:
             raise RuntimeError("Unexpected release")
-        self.ports()
         for i in range(samples):
             if i:
                 time.sleep(3)
+            self.ports()
             signals, safe = ops.probe(client)
             if not safe or any(signals.values()):
                 raise RuntimeError("Release gate failed")
@@ -100,6 +130,7 @@ def validate(images):
 
 
 def rollout(db, stack, client, project, candidate, samples=6):
+    stack.preflight()
     db.execute("CREATE TABLE IF NOT EXISTS releases(project TEXT PRIMARY KEY, previous TEXT)")
     row = db.execute("SELECT previous FROM releases WHERE project=?", (project,)).fetchone()
     if candidate is None:
