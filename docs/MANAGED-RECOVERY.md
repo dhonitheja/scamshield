@@ -28,6 +28,8 @@ Prepare local images tagged `scamshield-failover-check:local` (backend) and `sca
 
 ```sh
 OFFLINE_DRILL=1 sh scripts/failover_smoke.sh
+# To reuse another trusted local backend image with compatible dependencies:
+# FAILOVER_TEST_IMAGE=scamshield-backend:latest OFFLINE_DRILL=1 sh scripts/failover_smoke.sh
 OFFLINE_DRILL=1 sh scripts/restore_smoke.sh
 OFFLINE_DRILL=1 sh scripts/pitr_smoke.sh
 python -m pytest tests/test_managed_recovery.py

@@ -9,6 +9,15 @@ Tick each box in order. Steps marked 💲 spend money or contact real phones, so
 - [ ] `docker compose up --build` starts all three services, and `/readyz` returns `ready`.
 - [ ] CHANGELOG "Unreleased" is moved to a version (for example `0.3.0`) and tagged.
 
+## Production checks still requiring external evidence
+
+- [ ] Run the updated CI workflow on GitHub. Confirm all action revisions resolve, all seven jobs pass and no Node.js 20 annotations remain. The local policy test checks commit pinning and rejects the retired revisions. It cannot read GitHub runner annotations.
+- [ ] Repeat dependency, image and history scans against the release commit. Obtain independent security review and resolve release-blocking findings. See [security review](SECURITY-REVIEW.md).
+- [ ] In [isolated staging](STAGING-VALIDATION.md), verify Cognito MFA, household membership, session revocation and open stream expiry against the real identity provider.
+- [ ] Validate private network and certificate controls, KMS key permissions, signer audit events and denial after revocation. See [vault custody](VAULT-KMS.md).
+- [ ] Measure managed Redis failover and PostgreSQL recovery at representative volume. Verify alert delivery, acknowledgement, rollback and recovery objectives with the on-call owner. See [recovery drills](MANAGED-RECOVERY.md).
+- [ ] Keep calls paused until the live pilot is separately authorized. Record only redacted results for the live checks below.
+
 ## Deploy (see docs/DEPLOY.md)
 - [ ] Run the production configuration check in the release image. Verify `/readyz` with private Redis and confirm unsigned Twilio webhooks receive HTTP 403.
 - [ ] Disable demo routes in production. Run the judge sandbox only in a separate development deployment.
@@ -36,7 +45,7 @@ Tick each box in order. Steps marked 💲 spend money or contact real phones, so
 - [ ] No secrets in history (gitleaks runs in CI). Untracked local agent files are not committed.
 
 ## Open items (decide or drop before submission)
-- [ ] Guardian Whisper bridge and coach leg: run the ADR-020 spike or take fallback A/B. Otherwise describe Whisper as policy only. Fallback B is built (senior text + dashboard Contain) if the spike fails.
+- [ ] Verify the two-worker Guardian Whisper relay on separate phones after authorization. Require private warning audio, senior exit on 9 and confirmed caller handoff to containment. Keep the senior text and dashboard Contain fallback documented separately.
 - [x] Caller-name mismatch signal: built (FR-016.4), off unless `LOOKUP_ENABLED=1`.
 - [x] Liveness is asked (and `CLARIFY` kept) in `AWAITING_APPROVAL` at Review risk (fixed, FR-017.1).
 - [ ] After the hackathon: rotate all secrets, and turn the sandbox off.

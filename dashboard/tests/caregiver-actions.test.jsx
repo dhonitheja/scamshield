@@ -18,6 +18,7 @@ function sse() {
 }
 
 beforeEach(() => {
+  vi.stubEnv("NEXT_PUBLIC_COGNITO_ENABLED", "0");
   requests = [];
   routes = {};
   vi.stubGlobal("fetch", vi.fn(async (url, init = {}) => {
@@ -27,7 +28,7 @@ beforeEach(() => {
     return handler ? handler(init.body && JSON.parse(init.body)) : new Response("", { status: 404 });
   }));
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 async function signIn(token = "good") {
   render(<Dashboard/>);
