@@ -52,6 +52,9 @@ def enqueue(db, name, phase, now):
 
 def record(db, readings, now):
     with db:
+        if readings.get("probe"):
+            # Missing observations break a streak without clearing active alarms.
+            db.executemany("UPDATE signals SET streak=0 WHERE name=?", [(name,) for name in FLAGS])
         for name, bad in readings.items():
             row = db.execute("SELECT active,streak FROM signals WHERE name=?", (name,)).fetchone()
             active, streak = row or (0, 0)
@@ -68,20 +71,23 @@ def deliver(db, client, now):
     token = os.environ["OPS_WEBHOOK_TOKEN"]
     if len(token.strip()) < 24 or token == os.environ["OPERATIONS_PROBE_TOKEN"]:
         raise ValueError("Use a dedicated webhook token")
-    # Preserve order per signal without letting one failed alert block unrelated signals.
+    # Deployment and rollback describe one incident. Keep their receipts in order.
     rows = db.execute(
         """SELECT id,name,phase,created,tries FROM outbox WHERE due<=?
-                         AND rowid IN (SELECT min(rowid) FROM outbox GROUP BY name)""",
+                         AND rowid IN (SELECT min(rowid) FROM outbox
+                         GROUP BY CASE WHEN name='rollback' THEN 'deployment' ELSE name END)""",
         (now,),
     ).fetchall()
     for key, name, phase, created, tries in rows:
         try:
-            response = client.post(
+            with client.stream(
+                "POST",
                 url,
+                follow_redirects=False,
                 headers={"Authorization": "Bearer " + token, "Idempotency-Key": key},
                 json={"service": "scamshield", "event": name, "state": phase, "timestamp": created, "id": key},
-            )
-            sent = 200 <= response.status_code < 300
+            ) as response:
+                sent = 200 <= response.status_code < 300
         except httpx.HTTPError:
             sent = False
         with db:
@@ -95,6 +101,13 @@ def deliver(db, client, now):
     return db.execute("SELECT count(*) FROM outbox").fetchone()[0]
 
 
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate probe field")
+    return fields
+
+
 def probe(client):
     backend, dashboard = endpoint("OPS_BACKEND"), endpoint("OPS_DASHBOARD")
     result = {}
@@ -105,25 +118,35 @@ def probe(client):
         ("access", dashboard + "/api/operations", 401),
     ):
         try:
-            result[name] = client.get(url).status_code != expected
+            with client.stream("GET", url, follow_redirects=False) as response:
+                result[name] = response.status_code != expected
         except httpx.HTTPError:
             result[name] = True
     try:
-        reply = client.get(
+        with client.stream(
+            "GET",
             backend + "/internal/operations",
-            headers={"Authorization": "Bearer " + os.environ["OPERATIONS_PROBE_TOKEN"]},
-        )
-        data = reply.json()
+            headers={"Authorization": "Bearer " + os.environ["OPERATIONS_PROBE_TOKEN"], "Accept-Encoding": "identity"},
+            follow_redirects=False,
+        ) as reply:
+            if reply.status_code != 200 or reply.headers.get("content-encoding", "identity") != "identity":
+                raise ValueError
+            body = bytearray()
+            for chunk in reply.iter_bytes():
+                if len(body) + len(chunk) > 4096:
+                    raise ValueError
+                body.extend(chunk)
+            data = json.loads(body, object_pairs_hook=unique_fields)
         if (
-            reply.status_code != 200
-            or not isinstance(data, dict)
+            not isinstance(data, dict)
+            or set(data) != FLAGS | {"paused", "drained"}
             or not all(type(data.get(k)) is bool for k in FLAGS | {"paused", "drained"})
         ):
             raise ValueError
         result.update({k: data[k] for k in FLAGS})
         result["probe"] = False
         return result, data["paused"] and data["drained"]
-    except (ValueError, httpx.HTTPError):
+    except (ValueError, RecursionError, httpx.HTTPError):
         result["probe"] = True
         return result, False
 

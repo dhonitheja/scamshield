@@ -198,6 +198,59 @@ def test_probe_denies_missing_flags_and_open_dashboard(environment):
         assert alarms["probe"] and alarms["access"] and not safe
 
 
+def test_missing_probe_breaks_both_streaks(environment):
+    with closing(ops.database()) as db:
+        ops.record(db, {"coach_loss": True}, 1)
+        ops.record(db, {"coach_loss": False, "capacity": True}, 2)
+        ops.record(db, {"probe": True}, 3)
+        ops.record(db, {"coach_loss": False, "capacity": True, "probe": False}, 4)
+        assert dict(db.execute("SELECT name,active FROM signals")) == {"coach_loss": 1, "capacity": 0, "probe": 0}
+        ops.record(db, {"coach_loss": False, "capacity": True}, 5)
+        assert dict(db.execute("SELECT name,active FROM signals"))["coach_loss"] == 0
+        assert dict(db.execute("SELECT name,active FROM signals"))["capacity"] == 1
+
+
+def test_rollback_waits_for_failed_release_receipt(environment, monkeypatch):
+    monkeypatch.setenv("OPS_WEBHOOK_URL", "https://alerts.invalid/notify")
+    receipts = []
+
+    def receive(request):
+        assert request.url.host == "alerts.invalid"
+        receipts.append(json.loads(request.content)["event"])
+        if receipts == ["deployment"]:
+            return httpx.Response(307, headers={"Location": "https://other.invalid/"})
+        return httpx.Response(204)
+
+    with httpx.Client(transport=httpx.MockTransport(receive), follow_redirects=True) as client:
+        with closing(ops.database()) as db, db:
+            ops.enqueue(db, "deployment", "failed", 1)
+            ops.enqueue(db, "rollback", "restored", 2)
+        with closing(ops.database()) as db:
+            assert ops.deliver(db, client, 2) == 2
+            with db:
+                ops.enqueue(db, "access", "firing", 3)
+            assert ops.deliver(db, client, 3) == 2
+            assert ops.deliver(db, client, 7) == 1
+            assert ops.deliver(db, client, 8) == 0
+        assert receipts == ["deployment", "access", "deployment", "rollback"]
+
+
+@pytest.mark.parametrize("prefix", [b" " * 4096, b'{"extra":false,', b'{"paused":false,', b"[" * 1100])
+def test_release_rejects_ambiguous_or_oversized_probe(environment, prefix):
+    flags = dict.fromkeys(ops.FLAGS, False)
+    body = json.dumps(dict(flags, paused=True, drained=True)).encode()
+    payload = prefix + (body[1:] if prefix.endswith(b",") else body)
+
+    def respond(request):
+        if request.url.path == "/internal/operations":
+            return httpx.Response(200, content=payload)
+        return httpx.Response(401 if request.url.path == "/api/operations" else 200)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        alarms, safe = ops.probe(client)
+        assert alarms["probe"] and not safe
+
+
 @pytest.mark.parametrize("case", ["accepted", "unsafe", "failed", "interrupted"])
 def test_release_paths(environment, monkeypatch, case):
     monkeypatch.setattr(release, "validate", lambda images: None)

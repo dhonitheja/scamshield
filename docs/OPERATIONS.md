@@ -1,5 +1,11 @@
 # Monitoring and guarded releases
 
+## Monitoring and release checks
+
+The private probe must return an uncompressed JSON object of at most 4096 bytes. It must contain exactly six distinct boolean fields, `paused`, `drained`, `capacity`, `budget`, `coach_loss` and `ai_restricted`. Change the monitor and backend contract together before adding fields. A malformed response blocks the release and breaks any pending streak for the four guard alarms. It leaves active alarms open until two consecutive healthy readings arrive.
+
+Deployment and rollback alerts share one delivery queue. If a deployment failure is still awaiting acknowledgement, its rollback notification waits behind it. Other signals can still reach the receiver. When investigating delayed notifications, check the release journal and the actual running images before deciding whether to restore service.
+
 ## Install one independent monitor per backend and dashboard pair
 
 Run the monitor outside the containers it observes. Use a separate private state directory and alert destination per pair. Install the constrained Python dependencies under /opt/scamshield and provision an unprivileged scamshield-monitor user. The optional Linux unit is in infra/scamshield-monitor.service. It restarts the monitor on failure and needs no Docker socket. Install it only after adapting paths to the host. Give the release operator access to the same protected local SQLite directory. Keep the monitor account separate from the Docker operator.
